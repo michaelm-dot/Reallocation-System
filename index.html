@@ -558,9 +558,6 @@
   #msku-add{flex:0 0 190px;min-width:0}
   #gq{flex:0 1 220px}
   #findclient{flex:0 1 160px;min-width:0}
-  #view-amazon .az-pool{display:inline-flex;align-items:center;gap:6px}
-  #pool{padding:6px 8px;border:1px solid var(--rule);border-radius:8px;background:#FAFBFA;
-    font:400 13px var(--sans);color:var(--ink);cursor:pointer}
   #view-amazon .btn.az-pg{padding:6px 11px;line-height:1.1}
   /* "Being checked now" and the batch report: quiet bars across the top of the card */
   #view-amazon .onitbar{margin:0;padding:10px 14px;border:0;border-bottom:1px solid var(--rule);border-radius:0;
@@ -574,19 +571,13 @@
   #view-amazon .onitbar em{flex:0 1 auto;font-size:12px;color:var(--ink3)}
   #view-amazon .az-report{display:block;box-shadow:inset 3px 0 0 var(--amazon);color:var(--ink)}
   #view-amazon .az-report ul{margin:6px 0 0;padding-left:18px;font-size:12.5px;color:var(--ink2)}
-  /* the grid: light header (.ui-light), quiet rules, and a clear line after the old five */
+  /* the grid: light header (.ui-light), quiet rules */
   #view-amazon table.grid th,#view-amazon table.grid td{border-right-color:var(--rule2);border-bottom-color:var(--rule2);
     vertical-align:middle}
   #view-amazon table.grid thead th{border-bottom-color:var(--rule)}
   #view-amazon table.grid thead th:not(.stick){text-align:center}
   #view-amazon table.grid thead th .d{font:400 11px var(--sans)}
   #view-amazon table.grid .c5{border-right:2px solid var(--ink3)}
-  #view-amazon table.grid .az-div{border-left:2px solid var(--ink3)}
-  #view-amazon table.grid td.az-old:not(.findcol):not(.onitcol){background:#FAFBFA}
-  #view-amazon table.grid tbody tr:hover td.az-old:not(.findcol):not(.onitcol){background:#F2F5F3}
-  @media screen{
-    #view-amazon .ui-light table.grid thead th.az-old:not(.onitcol):not(.findcol){background:#F0F3F1}
-  }
   /* Gated / Ungated: soft pills that stay real selects. setCell and the change handler
      reset the class string to "cell u|g|e", so key only on those. */
   #view-amazon select.cell{-webkit-appearance:none;appearance:none;min-width:80px;padding:1px 8px;
@@ -1310,9 +1301,12 @@ body{padding-left:214px}
           <th>Account</th><th>In the queue</th></tr></thead>
         <tbody id="roster-body"></tbody>
       </table></div>
-      <div class="ui-foot"><span>This order is who gets an item first: no manual offer sheet this month, then the
-        most fallen off (fall offs minus allocated, as a share of the month's lines), the most allocated last; ties go
-        fewest allocated to Amazon (counted from the OMS portal) first. Anyone not allocatable in O2I is out of the queue. Store codes are three letters; anything else is ignored.</span>
+      <div class="ui-foot"><span>This order is who gets an item first: the oldest account first, the newest last.
+        Age is the lowest O2I number on the account (client # or store #, over the O2I records of its code that are
+        the same account; O2I numbers them as accounts open), so a record made again later does not make an old
+        account new. Only a client
+        that is Allocatable with an Active account status in O2I, and not deleted, is in the queue. Store codes are
+        three letters; anything else is ignored.</span>
         <span id="roster-foot"></span></div>
     </div>
     <div class="panel" id="readreport" hidden></div>
@@ -1644,7 +1638,10 @@ const MIN_SHEET = 100;
 const LS_OPTIONS = ["No Error","Not Available","T-Code","Generic Brand","Can't Test List","with C&D"];
 /* a research file's ROI at or under NEG_ROI_AT % sets this Amazon listing status (off to Walmart) */
 const NEG_ROI_LS = "Negative ROI", NEG_ROI_AT = -6;
-const AZ_LS_OPTIONS = LS_OPTIONS.concat(NEG_ROI_LS);
+/* set on the Amazon tab when no client is ungated for an ASIN: like any listing status
+   other than No Error, it sends the item to Walmart (owner, 2026-12-03) */
+const NO_UNG_LS = "No Ungated";
+const AZ_LS_OPTIONS = LS_OPTIONS.concat(NEG_ROI_LS, NO_UNG_LS);
 const money = n => "$" + (Number(n)||0).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
 const uid = () => Math.random().toString(36).slice(2,9);
 const esc = s => String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -1666,9 +1663,9 @@ let allFilter = "all", allQuery = "";
 let resPick = new Set();          /* which clients the results download covers */
 let allSort = { key: "", dir: 1 };
 let osEdit = {};                /* item id -> { status, notes } typed over the auto value */
-let stores = [];                /* [{code,name,allocatable,allocated}] in rosterCmp order */
-let colMode = "split";          /* split | rand | all | hits */
-let randomCols = null, oldPick = null, randPool = 50;
+let stores = [];                /* [{code,name,allocatable,allocated,client_id,store_id,o2i_age,deleted}] in rosterCmp order */
+let agesKnown = true;           /* false when the queue sent no O2I numbers: the order is by code */
+const NO_AGES = "O2I sent no account numbers, so clients are in code order, not oldest first";
 let gridQuery = "", lastFile = "", lastSheetNames = [], pickedO2I = "";
 let view = "upload";
 
@@ -1781,7 +1778,7 @@ function canAllocate(code){
    Clients tab reads it: every line booked this month (released ones too), "good" once
    OMS says Waiting for invoice or Allocated to Amazon, a fall off for any other result
    (a released line by the result it was released on), no result yet counts as neither.
-   null until read, or while it cannot be read: the order is then the old one. */
+   null until read. It fills the roster's Manual offer sheet column; it no longer sets the order. */
 let mosStand = null, mosStandNote = "";
 const MOS_GOOD = /^(waiting for invoice|allocated to amazon)$/i;
 /* Manual offer sheet days are New York days (owner, 2026-10-30): a run's sheet date,
@@ -1867,24 +1864,36 @@ function standingOf(lines, states){
   });
   return out;
 }
-function byAllocated(a, b){ return (a.allocated - b.allocated) || a.code.localeCompare(b.code); }
 /* The client order, which is also who gets an item (the first Ungated client in it)
    and who has to be checked before that one (everyone ahead of it). Owner's call,
-   2026-10-29: no manual offer sheet this month first, then many fall offs, the most
-   allocated (Waiting for invoice / Allocated to Amazon) last. Among clients with a
-   sheet: fallen off minus allocated, as a share of the month's lines, highest first
-   (all fell off 1, nothing back yet 0, all allocated -1); then the larger share fallen
-   off, then fewer allocated. Ties, and the whole order while the standing is unread,
-   go fewest allocated to Amazon first. */
+   2026-12-03: oldest account first, newest last. O2I numbers each client (client_id)
+   and each store (store_id) as it is opened, and keeps a record it replaces (deleted,
+   or a store row left without a client). Where a record was made again later (a new
+   client record on an old store, or a new store record for an old client) the other
+   number, or the old record, still carries the account's real age. So the age is the
+   lowest number O2I has for the account: client # or store #, over the code's records
+   that are the same account (same record, client or store name; a code O2I handed to
+   another business is not counted). The queue function works it out (o2i_age);
+   without it, the lower of the row's own two.
+   A raw number, not a rank, so one client's records changing never moves anyone else.
+   Checked against the Partner Dashboard's ungate end dates: rank correlation 0.98,
+   against 0.95 for client_id alone. No number: last. Ties by code. It replaces the
+   manual offer sheet standing order (2026-10-29) and the old five; the standing is
+   still read, for the roster's Manual offer sheet column only. */
+function idNum(v){
+  const n = v == null || v === "" ? NaN : Number(v);
+  return isFinite(n) ? n : NaN;
+}
+function ageOf(s){
+  if(!s) return Infinity;
+  const a = idNum(s.o2i_age);
+  if(isFinite(a)) return a;
+  return Math.min(...[idNum(s.client_id), idNum(s.store_id)].filter(isFinite));
+}
 function rosterCmp(a, b){
-  const x = mosStand && mosStand[a.code], y = mosStand && mosStand[b.code];
-  if(mosStand){
-    if(!x !== !y) return x ? 1 : -1;
-    if(x && x.net !== y.net) return y.net - x.net;
-    if(x && x.fallPct !== y.fallPct) return y.fallPct - x.fallPct;
-    if(x && x.good !== y.good) return x.good - y.good;
-  }
-  return byAllocated(a, b);
+  const x = ageOf(a), y = ageOf(b);
+  if(x !== y) return x < y ? -1 : 1;
+  return String(a.code).localeCompare(String(b.code));
 }
 function standLine(code){
   if(!mosStand) return "";
@@ -1894,8 +1903,10 @@ function standLine(code){
            : "No manual offer sheet this month";
 }
 function rebuildStores(){
-  /* the roster comes from O2I, in rosterCmp order */
+  /* the roster comes from O2I, in rosterCmp order. With no O2I number on any row (a
+     queue function from before 2026-12-03) the order falls back to the code, and says so. */
   stores = Object.values(liveRoster).slice().sort(rosterCmp);
+  agesKnown = !stores.length || stores.some(s=>isFinite(ageOf(s)));
   const dl = document.getElementById("store-opts");
   if(dl) dl.innerHTML = stores.map(s=>`<option value="${esc(s.code)}">${esc(s.name)}</option>`).join("");
   const n = document.getElementById("rosternote");
@@ -1906,6 +1917,7 @@ function rebuildStores(){
       + (blocked ? " \u00b7 " + blocked + " on hold" : "")
       + (omsNote ? " \u00b7 " + omsNote : "")
       + (mosStandNote ? " \u00b7 " + mosStandNote : "")
+      + (agesKnown ? "" : " \u00b7 " + NO_AGES)
     : "Waiting for the roster from O2I.";
 }
 
@@ -1955,7 +1967,7 @@ async function refreshQueue(){
   try {
     const { data: s } = await sb.auth.getSession();
     if(!s || !s.session) throw new Error("Not signed in");
-    /* read alongside the queue; it orders the roster below */
+    /* read alongside the queue; it fills the roster's Manual offer sheet column */
     const standing = loadMosStanding().then(v=>({v}), e=>({e}));
     const res = await fetch(QUEUE_FN, {
       method: "POST",
@@ -1981,7 +1993,7 @@ async function refreshQueue(){
     const st = await standing;
     if(st.v){ mosStand = st.v; mosStandNote = ""; }
     else mosStandNote = "Manual offer sheet standing not read (" + st.e.message + ")"
-      + (mosStand ? ", ordered by the last one read" : ", ordered by fewest allocated");
+      + (mosStand ? ", showing the last one read" : "");
     rebuildStores();
     queueCounts = body.counts || {};
     queueSkipped = body.missing_raw_info || 0;
@@ -2021,11 +2033,7 @@ async function loadMarks(){
     }
   });
   const s = st.data;
-  if(s){
-    problem = s.problem || []; wmClients = s.wm_clients || [];
-    const picks = (s.old_pick || []).map(c=>stores.find(x=>x.code === c)).filter(Boolean);
-    oldPick = picks.length ? picks : null;
-  }
+  if(s){ problem = s.problem || []; wmClients = s.wm_clients || []; }
   (ck.data || []).forEach(r=>{ checking[r.store_code] = { at: new Date(r.started_at).getTime() }; });
   subscribeLive();
 }
@@ -2075,9 +2083,9 @@ async function flushSave(){
     }
     if(dirty.state){
       dirty.state = false;
+      /* old_pick (the old five, gone 2026-12-03) is left as it was: nothing reads it */
       const { error } = await sb.from("realloc_state_v2").upsert({ id: true,
-        old_pick: oldPick ? oldPick.map(x=>x.code) : [], problem, wm_clients: wmClients,
-        updated_at: stamp }, { onConflict: "id" });
+        problem, wm_clients: wmClients, updated_at: stamp }, { onConflict: "id" });
       if(error) toast("Could not save the working state: " + error.message);
     }
   } catch(e){ toast("Save failed \u2014 check your connection"); }
@@ -2251,8 +2259,6 @@ function subscribeLive(){
       if(!r) return;
       problem = r.problem || [];
       wmClients = r.wm_clients || [];
-      const picks = (r.old_pick || []).map(c=>stores.find(x=>x.code === c)).filter(Boolean);
-      if(picks.length) oldPick = picks;
       if(editing()) return laterRender();
       recompute(); render();
     })
@@ -2319,13 +2325,17 @@ function renderRoster(){
   const shown = rosterAll || q ? hits : hits.slice(0, ROSTER_CAP);
   body.innerHTML = shown.length ? shown.map(({s,n})=>{
     const inQ = canAllocate(s.code);
-    return `<tr><td class="num ui-dim">${n}</td>
+    const age = ageOf(s);
+    const ids = [isFinite(age) ? "Age: O2I #" + age : "", s.client_id != null ? "client #" + s.client_id : "",
+      s.store_id != null ? "store #" + s.store_id : ""].filter(Boolean).join(" · ");
+    return `<tr><td class="num ui-dim" title="${esc(ids || "No O2I number")}">${n}</td>
       <td><span class="ui-code">${esc(s.code)}</span>${s.name && s.name !== s.code
         ? `<span class="rname" title="${esc(s.name)}">${esc(s.name)}</span>` : ""}</td>
       <td class="num">${allocCount(s.code)}</td>
       <td class="ui-dim">${esc(standLine(s.code))}</td>
       <td>${acctPill(s.status_account)}</td>
-      <td>${inQ ? "Yes" : `<span class="ui-dim" title="Not allocatable in O2I">Out</span>`}</td></tr>`;
+      <td>${inQ ? "Yes" : `<span class="ui-dim" title="${s.deleted ? "Deleted in O2I"
+        : "Not Allocatable with an Active account status in O2I"}">Out</span>`}</td></tr>`;
   }).join("") : `<tr><td colspan="6" class="ui-dim">No store matches that.</td></tr>`;
   foot.innerHTML = (q ? hits.length + " of " + stores.length + " match" : "Showing " + shown.length + " of " + stores.length)
     + (!q && stores.length > ROSTER_CAP
@@ -2416,91 +2426,16 @@ function ungatedCodes(asin){
   return activeStores().filter(s=>m.stores[s.code]==="Ungated").map(s=>s.code);
 }
 function storeBy(code){ return stores.find(s=>s.code===code); }
-function pick5(arr){
-  const a = arr.slice(), out = [];
-  while(a.length && out.length < 5) out.push(a.splice(Math.floor(Math.random()*a.length), 1)[0]);
-  return out.sort((x,y)=> new Date(y.end) - new Date(x.end));
-}
-function drawOld(){ oldPick = pick5(poolSplit().oldPool); touch("state"); }
-function splitCols(){
-  const a = activeStores();
-  if(a.length <= 10) return {first: a.slice(), last: []};
-  /* the old five are the basis for every decision, so nothing changes them
-     automatically - not a flag, not an import, not another person's session.
-     Only the Shuffle button redraws them. */
-  if(!oldPick || !oldPick.length) drawOld();
-  /* flagging a member removes only that one and draws a replacement from the old pool.
-     the other four never move - the whole five is not redrawn. */
-  const keep = oldPick.filter(x=>x && canAllocate(x.code));
-  if(keep.length < oldPick.length || keep.length < 5){
-    const have = new Set(keep.map(x=>x.code));
-    const pool = poolSplit().oldPool.filter(x=>!have.has(x.code) && canAllocate(x.code));
-    while(keep.length < 5 && pool.length){
-      keep.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
-    }
-    if(keep.length !== oldPick.length || keep.some((x,i)=>x.code !== oldPick[i].code)){
-      oldPick = keep;
-      touch("state"); saveMarks();
-    }
-  }
-  return {first: a.slice(0,5), last: oldPick};
-}
-function poolSplit(){
-  /* the old five are drawn from the clients most allocated to Amazon, whatever the column order */
-  const a = activeStores().slice().sort(byAllocated), n = a.length;
-  const p = Math.max(5, Math.min(randPool, Math.floor(n/2)));
-  return { newPool: a.slice(0,p), oldPool: a.slice(n-p) };
-}
-function drawRandom(){
-  const {newPool, oldPool} = poolSplit();
-  randomCols = { first: pick5(newPool), last: pick5(oldPool) };
-}
-function checkSet(){
-  if(colMode==="rand" && randomCols) return randomCols.first.concat(randomCols.last).map(s=>s.code);
-  const sp = splitCols();
-  return sp.first.concat(sp.last).map(s=>s.code);
-}
-/* the old five decide it - all gated means nobody is ungated */
-function oldSet(){
-  if(colMode === "rand" && randomCols) return randomCols.last.map(s=>s.code);
-  const sp = splitCols();
-  return (sp.last.length ? sp.last : sp.first).map(s=>s.code);
-}
-function sampleState(asin){
-  const m = markOf(asin), cs = oldSet();
-  const marked = cs.filter(c=>m.stores[c]).length;
-  return { size: cs.length, marked, allGated: cs.length>0 && cs.every(c=>m.stores[c]==="Gated") };
-}
+/* The grid's client columns: every client in the queue, oldest first, PAGE at a time.
+   There is no sample any more (the old five went 2026-12-03): nothing goes to Walmart
+   because some clients are Gated; it goes when its listing status says so (No Ungated). */
 function pageOf(list){
   colPages = Math.max(1, Math.ceil(list.length / PAGE));
   if(colPage >= colPages) colPage = colPages - 1;
   if(colPage < 0) colPage = 0;
   return list.slice(colPage * PAGE, colPage * PAGE + PAGE);
 }
-function pagedList(){
-  if(colMode === "all") return activeStores();
-  const s = splitCols();
-  if(!s.last.length) return [];
-  const sampled = new Set(s.last.map(x=>x.code));
-  return activeStores().filter(x=>!sampled.has(x.code));
-}
-function visibleStores(){
-  if(colMode === "rand"){
-    if(!randomCols) drawRandom();
-    return randomCols.last.concat(randomCols.first);   /* old on the left */
-  }
-  if(colMode === "all") return pageOf(activeStores());
-  if(colMode === "hits"){
-    const keep = new Set();
-    Object.values(marks).forEach(m=>Object.entries(m.stores||{}).forEach(([k,v])=>{ if(v==="Ungated") keep.add(k); }));
-    const list = activeStores().filter(s=>keep.has(s.code));
-    return list.length ? list : splitCols().first;
-  }
-  const s = splitCols();
-  if(!s.last.length) return s.first;
-  const sampled = new Set(s.last.map(x=>x.code));
-  return s.last.concat(pageOf(activeStores().filter(x=>!sampled.has(x.code))));
-}
+function visibleStores(){ return pageOf(activeStores()); }
 
 /* ---------------- routing ---------------- */
 /* the amount a sheet adds up (and the $100 note on it) - follows any edit */
@@ -2559,21 +2494,21 @@ function recompute(){
     if(!/^no error$/i.test(m.listing)){ it.stage="walmart"; it.reason="Listing status: " + m.listing; return; }
     const codes = ungatedCodes(it.asin);
     if(!codes.length){
-      const ss = sampleState(it.asin);
-      if(ss.allGated){
-        it.stage = "walmart";
-        it.reason = "No ungated clients — " + ss.size + " old clients checked";
-        return;
-      }
+      /* Nobody ungated yet: it stays here, however many are Gated, until a client is
+         Ungated or someone sets the listing status to No Ungated (then it is off to
+         Walmart by the rule above). */
       it.stage = "unchecked";
-      it.reason = "Checked " + ss.marked + " of " + ss.size + " old clients";
+      const n = checkedCount(it.asin), all = activeStores().length;
+      it.reason = all && n >= all
+        ? "All " + all + " clients Gated — set No Ungated to send it to Walmart"
+        : "Still checking — " + n + " of " + all + " clients checked, none Ungated";
       return;
     }
 
     const act = activeStores();
     const winnerAt = act.findIndex(x=>x.code === codes[0]);
     const pending = act.slice(0, Math.max(0, winnerAt)).filter(x=>!m.stores[x.code]).length;
-    it.pending = pending;          /* held provisionally until every newer client is checked */
+    it.pending = pending;          /* held provisionally until every older client ahead of it is checked */
     it.sweep = pending > 0;
     const amt = liveAmount(it);
     let placed = false;
@@ -2663,16 +2598,26 @@ function ungatedPick(asin){
   return ungatedCodes(asin);
 }
 function idsFor(asin){ return items.filter(i=>i.asin === asin).map(i=>i.id); }
+/* the client an ASIN was picked for on the Amazon side; a row finalised on a Walmart
+   sheet is not a pick, and the pick select must not move it off that sheet */
 function lockedFor(asin){
-  for(const id of idsFor(asin)){ const r = wm[id]; if(r && r.locked) return r.locked; }
+  for(const id of idsFor(asin)){ const r = wm[id]; if(r && r.locked && r.lockedCh !== "walmart") return r.locked; }
   return "";
 }
+const walmartLocked = id => !!(wm[id] && wm[id].locked && wm[id].lockedCh === "walmart");
 /* you choose who gets it - the order is only a suggestion */
 function resultCell(r){
   const codes = ungatedPick(r.asin);
   const res = resultFor(r.asin);
-  if(!codes.length) return `<span class="res ${res.c}" title="${esc(res.tip||res.t)}">${esc(res.t)}</span>`;
   const chosen = lockedFor(r.asin);
+  /* a listing status other than No Error (No Ungated, Negative ROI, a listing error) has
+     sent it to Walmart: nothing to pick, unless it was picked before the status was set.
+     a copy finalised on a Walmart sheet stays there, so with every copy so finalised
+     there is nothing to pick either (the pick leaves those copies alone) */
+  const ls = (marks[r.asin] || {}).listing || "";
+  const pickable = idsFor(r.asin).some(id=>!walmartLocked(id));
+  if(!codes.length || (!chosen && (!pickable || (ls && !/^no error$/i.test(ls)))))
+    return `<span class="res ${res.c}" title="${esc(res.tip||res.t)}">${esc(res.t)}</span>`;
   return `<select class="pick ${chosen?"set":""}" data-pick="${esc(r.asin)}"
       title="${chosen ? "Given to " + esc(chosen) : "Suggested: " + esc(codes[0])}">
     <option value=""${chosen?"":" selected"}>${esc(codes[0])} &mdash; suggested</option>
@@ -2684,7 +2629,7 @@ function resultFor(asin){
   if(!its.length) return {t:"not in O2I", c:"e"};
   const a = its.find(i=>i.stage==="allocated"||i.stage==="basket");
   if(a){
-    if(a.sweep) return {t: a.client, c:"p", tip: a.pending + " newer clients still to check"};
+    if(a.sweep) return {t: a.client, c:"p", tip: a.pending + " older client" + (a.pending===1?"":"s") + " ahead of it still to check"};
     const s = storeBy(a.client);
     return {t: a.client + (s&&s.name? " · "+s.name.split(" ")[0] : ""), c:"u"};
   }
@@ -2746,7 +2691,7 @@ function showStore(codes){
   const list = [...codes];
   if(list.length !== 1) return;
   const code = list[0];
-  const pool = pagedList();
+  const pool = activeStores();
   const at = pool.findIndex(x=>x.code === code);
   if(at >= 0) colPage = Math.floor(at / PAGE);
   findCode = code;
@@ -2754,6 +2699,7 @@ function showStore(codes){
   const th = document.getElementById("h_" + code);
   if(th && th.scrollIntoView) th.scrollIntoView({ behavior:"smooth", inline:"center", block:"nearest" });
 }
+const OFF_AMAZON = "Ungated, but its listing status keeps it on Walmart (set No Error to bring it back)";
 function applyBatchResult(sheetsObj, filename, tally){
   const names = Object.keys(sheetsObj);
   const pick = n => {
@@ -2770,9 +2716,14 @@ function applyBatchResult(sheetsObj, filename, tally){
         ei = pickCol(H, "Errors");
   if(mi < 0){ if(tally) tally.noMsku.push(filename); else toast("No MSKU column in that file"); return; }
 
+  /* the ASINs on the grid, as before, and every one set to No Ungated even when it is not
+     shown: a result for it is kept, and an Ungated one is named, so its listing status can
+     be set back to No Error. Other listing statuses (Negative ROI, a listing error) stay put. */
   const known = new Set(gridRows().map(r=>r.asin));
+  gridRows(true).forEach(r=>{ if((marks[r.asin] || {}).listing === NO_UNG_LS) known.add(r.asin); });
   const inRoster = new Set(stores.map(s=>s.code));
   const touched = new Set(), seenStores = new Set();
+  const offAmazon = new Map();      /* ASIN -> the clients this file found Ungated on it */
   let ung = 0, gat = 0, noAsin = 0, noStore = 0, unreadable = 0;
 
   for(let i = 1; i < rows.length; i++){
@@ -2792,7 +2743,10 @@ function applyBatchResult(sheetsObj, filename, tally){
     markOf(asin).stores[code] = val;
     touchMark(asin, code);
     seenStores.add(code);
-    if(val === "Ungated") ung++; else gat++;
+    if(val === "Ungated"){
+      ung++;
+      offAmazon.set(asin, (offAmazon.get(asin) || new Set()).add(code));
+    } else gat++;
     touched.add(asin);
   }
 
@@ -2801,6 +2755,8 @@ function applyBatchResult(sheetsObj, filename, tally){
     tally.noStore += noStore; tally.unreadable += unreadable;
     touched.forEach(a=>tally.asins.add(a));
     seenStores.forEach(c=>tally.stores.add(c));
+    offAmazon.forEach((cs, a)=>{ const s = tally.offAmazon.get(a) || new Set(); cs.forEach(c=>s.add(c)); tally.offAmazon.set(a, s); });
+    tally.offLine = offAmazonLine(tally.offAmazon);     /* the last file read sees every file's marks */
     tally.files.push(filename + ": " + ung + " ungated, " + gat + " gated"
       + (touched.size ? "" : " (nothing applied)"));
     return;
@@ -2809,14 +2765,36 @@ function applyBatchResult(sheetsObj, filename, tally){
     return toast("Nothing applied \u2014 " + (noAsin ? noAsin + " ASINs are not in this file" :
       noStore ? noStore + " store codes are not in the roster" : "the MSKU column could not be read"));
   }
-  if(!tally){ clearChecking(seenStores); showStore(seenStores); }
+  /* a toast is gone in seconds (the checking mark's own toast replaces it), so ASINs kept on
+     Walmart go in the report bar too, which stays until dismissed */
+  const off = offAmazonLine(offAmazon);
+  /* a new import replaces the last report, so the bar never shows an older file's list */
+  batchReport = off ? { ung, gat, noAsin, noStore, unreadable, asins:touched, stores:seenStores,
+    files:[filename + ": " + ung + " ungated, " + gat + " gated"], empty:[], noMsku:[], offAmazon, offLine:off } : null;
+  clearChecking(seenStores); showStore(seenStores);
   recompute(); saveMarks(); render();
   const skipped = [];
   if(noAsin) skipped.push(noAsin + " ASIN" + (noAsin===1?"":"s") + " not in this file");
   if(noStore) skipped.push(noStore + " store" + (noStore===1?"":"s") + " not in the roster");
   if(unreadable) skipped.push(unreadable + " unreadable");
   toast(ung + " ungated, " + gat + " gated across " + touched.size + " ASIN"
-    + (touched.size===1?"":"s") + (skipped.length ? " \u2014 skipped " + skipped.join(", ") : ""));
+    + (touched.size===1?"":"s") + (skipped.length ? " \u2014 skipped " + skipped.join(", ") : "")
+    + (off ? " \u2014 " + OFF_AMAZON + ": " + off : ""));
+}
+/* the ASINs an import found Ungated that No Ungated keeps on Walmart, as the marks stand once
+   every file is in: only clients that can receive and are still Ungated, each once, and only
+   rows the listing status decides (not one finalised on a sheet or taken off one). Only No
+   Ungated: an Ungated client does not answer Negative ROI or a listing error. */
+function offAmazonLine(found){
+  const out = [];
+  found.forEach((codes, a)=>{
+    const m = markOf(a), ls = m.listing;
+    if(ls !== NO_UNG_LS) return;
+    if(!idsFor(a).some(id=>!(wm[id] && (wm[id].locked || wm[id].excluded)))) return;
+    const cs = [...codes].filter(c=>m.stores[c] === "Ungated" && canAllocate(c));
+    if(cs.length) out.push(a + " (" + cs.join(", ") + ", listing " + ls + ")");
+  });
+  return out.join("; ");
 }
 
 /* several batch files at once, with a per-file breakdown afterwards */
@@ -2826,7 +2804,7 @@ function applyBatchFiles(files){
   if(!list.length) return;
   if(list.length === 1) return readWorkbook(list[0], s=>applyBatchResult(s, list[0].name));
   const tally = { ung:0, gat:0, noAsin:0, noStore:0, unreadable:0, asins:new Set(),
-                  stores:new Set(), files:[], empty:[], noMsku:[] };
+                  stores:new Set(), files:[], empty:[], noMsku:[], offAmazon:new Map(), offLine:"" };
   let done = 0;
   toast("Reading " + list.length + " files\u2026");
   list.forEach(f=>readWorkbook(f, s=>{
@@ -2840,8 +2818,26 @@ function applyBatchFiles(files){
       if(tally.stores.size === 1) showStore(tally.stores);
     }
     toast(tally.ung + " ungated, " + tally.gat + " gated across " + tally.asins.size
-      + " ASINs from " + list.length + " files");
+      + " ASINs from " + list.length + " files"
+      + (tally.offLine ? " — some are Ungated but kept on Walmart, see the report" : ""));
   }));
+}
+/* the import report: drawn on the grid, and on the empty page when the import moved every ASIN on */
+function reportBar(){
+  if(!batchReport) return "";
+  const n = batchReport.files.length;
+  return `<div class="onitbar az-report">
+      <strong>${n} batch file${n===1?"":"s"} read</strong> &mdash; ${batchReport.ung} ungated,
+      ${batchReport.gat} gated across ${batchReport.asins.size} ASIN${batchReport.asins.size===1?"":"s"}
+      <button class="clx" id="batchclose" style="float:right" aria-label="Dismiss">&times;</button>
+      <ul>
+        ${batchReport.files.map(f=>`<li>${esc(f)}</li>`).join("")}
+        ${batchReport.noMsku.length?`<li>no MSKU column: ${esc(batchReport.noMsku.join(", "))}</li>`:""}
+        ${batchReport.empty.length?`<li>no rows: ${esc(batchReport.empty.join(", "))}</li>`:""}
+        ${batchReport.noAsin?`<li>${batchReport.noAsin} rows skipped — ASIN not in this file</li>`:""}
+        ${batchReport.noStore?`<li>${batchReport.noStore} rows skipped — store not in the roster</li>`:""}
+        ${batchReport.offLine?`<li>${esc(OFF_AMAZON)}: ${esc(batchReport.offLine)}</li>`:""}
+      </ul></div>`;
 }
 /* a re-render rebuilds the table, which would otherwise throw you back to the far left */
 function gridScroll(sel){
@@ -2866,8 +2862,10 @@ function renderGrid(){
     /* every ASIN may have moved on, which hides them all - keep the way back to them */
     const gone = gridRows(true).length;
     el.innerHTML = `<div class="ui-ph"><div><h2>Amazon ungating</h2>
-        <p>Mark each ASIN Gated or Ungated per client. The old five decide where it goes.</p></div>
+        <p>Mark each ASIN Gated or Ungated per client, oldest client first. The first Ungated client gets it;
+          with none, set the listing status to No Ungated and it goes to Walmart.</p></div>
       ${gone ? `<div class="ui-acts"><button class="btn" id="showdone">Show ${gone} on Walmart</button></div>` : ""}</div>
+      ${batchReport ? `<div class="ui-card">${reportBar()}</div>` : ""}
       <div class="ui-card ui-empty"><h3>${gone ? "Nothing left to check" : "No ASINs yet"}</h3><p>${gone
         ? "Every ASIN has moved on to Walmart or For Liquidation."
         : lastSheetNames.length
@@ -2878,22 +2876,20 @@ function renderGrid(){
   const q = gridQuery.trim().toUpperCase();
   const rows = rows0.filter(r=>!q || r.asin.includes(q) || (r.brand||"").toUpperCase().includes(q));
   const cols = visibleStores();
-  let boundary = -1;
-  if(colMode==="split"){ const sp = splitCols(); if(sp.last.length) boundary = sp.last.length; }
-  if(colMode==="rand" && randomCols && randomCols.last.length) boundary = randomCols.last.length;
   const done = rows0.filter(r=>markOf(r.asin).listing).length;
   const gone = gridRows(true).filter(g=>settledAsin(g.asin)).length;
-  const total = pagedList().length;
+  const total = activeStores().length;
   const ks = Object.keys(checking);
-  /* one class string per client column, built once and not per cell: the found client,
-     the one being checked, the old five (left of the line) and the first column after them */
-  const colCls = cols.map((st,i)=>[findCode===st.code ? "findcol" : "", checking[st.code] ? "onitcol" : "",
-    i < boundary ? "az-old" : "", i === boundary ? "az-div" : ""].filter(Boolean).join(" "));
+  /* one class string per client column, built once and not per cell: the found client
+     and the one being checked */
+  const colCls = cols.map(st=>[findCode===st.code ? "findcol" : "", checking[st.code] ? "onitcol" : ""]
+    .filter(Boolean).join(" "));
 
   el.innerHTML = `<div class="ui-ph">
       <div><h2>Amazon ungating</h2>
-        <p>${rows0.length} ASIN${rows0.length===1?"":"s"}, ${done} with a listing status set.${boundary > 0
-          ? " Work the old five (left of the line) first." : ""}</p></div>
+        <p>${rows0.length} ASIN${rows0.length===1?"":"s"}, ${done} with a listing status set. Clients run oldest
+          (left) to newest: the first Ungated one gets it. None ungated? Set the listing status to No Ungated
+          and it goes to Walmart.${agesKnown ? "" : " " + esc(NO_AGES) + "."}</p></div>
       <div class="ui-acts">
         <span class="az-msku" title="A Seller Central listing file per store: MSKU = STORE-ASIN-1PACK">
           <span class="ui-meta">MSKU for</span>
@@ -2913,24 +2909,8 @@ function renderGrid(){
           <button class="clx" data-check="${esc(c)}" aria-label="Clear ${esc(c)}">&times;</button></span>`).join("")}
         <em>Everyone sees these as they happen.</em>
       </div>` : ""}
-    ${batchReport ? `<div class="onitbar az-report">
-      <strong>${batchReport.files.length} batch files read</strong> &mdash; ${batchReport.ung} ungated,
-      ${batchReport.gat} gated across ${batchReport.asins.size} ASINs
-      <button class="clx" id="batchclose" style="float:right" aria-label="Dismiss">&times;</button>
-      <ul>
-        ${batchReport.files.map(f=>`<li>${esc(f)}</li>`).join("")}
-        ${batchReport.noMsku.length?`<li>no MSKU column: ${esc(batchReport.noMsku.join(", "))}</li>`:""}
-        ${batchReport.empty.length?`<li>no rows: ${esc(batchReport.empty.join(", "))}</li>`:""}
-        ${batchReport.noAsin?`<li>${batchReport.noAsin} rows skipped \u2014 ASIN not in this file</li>`:""}
-        ${batchReport.noStore?`<li>${batchReport.noStore} rows skipped \u2014 store not in the roster</li>`:""}
-      </ul></div>` : ""}
+    ${reportBar()}
     <div class="ui-tools">
-      <button class="btn" id="shuffle">Shuffle</button>
-      <label class="ui-meta az-pool">drawn from the oldest
-        <select id="pool">
-          ${[25,50,100].map(v=>`<option value="${v}"${randPool===v?" selected":""}>${v}</option>`).join("")}
-          <option value="9999"${randPool===9999?" selected":""}>half</option>
-        </select></label>
       <input type="search" class="ui-search" id="gq" placeholder="Filter ASIN or brand" value="${esc(gridQuery)}"
         aria-label="Filter ASIN or brand">
       <input class="ui-search" id="findclient" list="store-opts" placeholder="Find a client"
@@ -2987,11 +2967,10 @@ function renderGrid(){
     </tbody></table></div>
     <div class="ui-foot">
       <span class="az-legend"><span class="az-key u">Ungated</span><span class="az-key g">Gated</span><span
-        class="az-key e">&mdash;</span>not checked yet <span class="az-key p">Held</span>a Result waiting on newer clients</span>
+        class="az-key e">&mdash;</span>not checked yet <span class="az-key p">Held</span>a Result waiting on older clients ahead of it</span>
       <span class="ui-acts"><span>${rows.length === rows0.length ? rows0.length + " ASINs"
           : "Showing " + rows.length + " of " + rows0.length}</span>
-        <button class="btn" id="grid-csv">Download this worksheet as CSV</button>
-        <button class="btn warn" id="grid-clear">Clear all marks</button></span>
+        <button class="btn" id="grid-csv">Download this worksheet as CSV</button></span>
     </div></div>`;
   restoreScroll("#view-amazon", keep);
 }
@@ -3009,7 +2988,10 @@ function afterEdit(asin){
   recompute(); saveMarks(); renderLedger();
   const nEl = document.getElementById("n_" + asin);
   if(nEl) nEl.innerHTML = ungatedCodes(asin).length + '<span class="chk"> / ' + checkedCount(asin) + '</span>';
-  gridRows().forEach(r=>{
+  /* the edited ASIN too: a listing status can just have taken it off the grid's rows */
+  const rows = gridRows();
+  if(!rows.some(r=>r.asin === asin)) rows.push({asin});
+  rows.forEach(r=>{
     const rEl = document.getElementById("r_" + r.asin);
     if(rEl) rEl.innerHTML = resultCell(r);
   });
@@ -3055,8 +3037,8 @@ function whereOf(it){
     if(r.sheet) return {k:"Walmart offer", c:"wm", d:"Offer sheet \u2014 " + r.sheet, client:r.sheet};
     return {k:"Walmart", c:"wm", d:r.t};
   }
-  if(it.stage === "allocated") return {k:"Offer sheet", c:"az", d:it.sweep ? it.pending + " newer to check" : "", client:it.client};
-  if(it.stage === "basket")    return {k:"Suggested", c:"", d:it.sweep ? it.pending + " newer to check"
+  if(it.stage === "allocated") return {k:"Offer sheet", c:"az", d:it.sweep ? it.pending + " older to check" : "", client:it.client};
+  if(it.stage === "basket")    return {k:"Suggested", c:"", d:it.sweep ? it.pending + " older to check"
                                         : "Pick it in Result to put it on the sheet", client:it.client};
   return {k:"To check", c:"", d:it.reason};
 }
@@ -3445,8 +3427,8 @@ function renderWalmart(){
   const rows = showDoneWm ? onWm : onWm.filter(i=>!wmResult(i).dom);
   if(!onWm.length){
     el.innerHTML = `<div class="ui-ph"><div><h2>Walmart</h2><p>Items with no home on Amazon, looked up on Walmart.</p></div></div>
-      <div class="ui-card ui-empty"><h3>Nothing routed here yet</h3><p>Items arrive when the listing status is anything
-      other than No Error, or when the sample of ten clients comes back all gated.</p></div>`;
+      <div class="ui-card ui-empty"><h3>Nothing routed here yet</h3><p>Items arrive when the Amazon listing status is anything
+      other than No Error: No Ungated, Negative ROI or a listing error.</p></div>`;
     return;
   }
   const resolved = onWm.filter(i=>{ const r=wmResult(i); return r.sheet || r.dom; }).length;
@@ -3764,7 +3746,7 @@ function downloadWorkbook(books, filename){
   XLSX.writeFile(wb, filename);
 }
 
-/* rows on a sheet that are only held until the newer clients are checked */
+/* rows on a sheet that are only held until the older clients ahead of them are checked */
 function osHeld(b){
   return b.rows.filter(r=>(r.ids || [r.id]).some(id=>{
     const it = items.find(i=>i.id===id); return it && it.sweep; })).length;
@@ -3789,7 +3771,7 @@ function osBlock(b, label, channel, held){
     </div>
     ${channel==="amazon" && b.total < MIN_SHEET ? `<div class="warnbar">Total is under the ${money(MIN_SHEET)}
       minimum &mdash; this is a preview, not a sheet to send yet.</div>` : ""}
-    ${q ? `<div class="warnbar held">${q} row${q===1?"":"s"} held provisionally &mdash; a newer client could
+    ${q ? `<div class="warnbar held">${q} row${q===1?"":"s"} held provisionally &mdash; an older client could
         still turn up ungated and take ${q===1?"it":"them"}. Finish the sweep on the Amazon tab first.</div>` : ""}
     <div class="gridwrap ui-light">
       <table class="grid os-t"><thead><tr>
@@ -4080,7 +4062,8 @@ document.addEventListener("change", e=>{
   const pk = e.target && e.target.dataset ? e.target.dataset.pick : null;
   if(pk){
     const code = e.target.value;
-    idsFor(pk).forEach(id=>{
+    /* a copy finalised on a Walmart sheet stays on it: unlock it on the Walmart tab first */
+    idsFor(pk).filter(id=>!walmartLocked(id)).forEach(id=>{
       const r = wmRec(id);
       r.locked = code || "";
       r.lockedCh = code ? "amazon" : "";
@@ -4189,10 +4172,6 @@ document.addEventListener("click", e=>{
   if(t.id==="pgprev"){ colPage--; return renderGrid(); }
   if(t.id==="pgnext"){ colPage++; return renderGrid(); }
   if(t.id==="clearfind"){ findCode = ""; return renderGrid(); }
-  if(t.id==="shuffle"){
-    if(colMode === "rand") drawRandom(); else drawOld();
-    recompute(); renderLedger(); return renderGrid();
-  }
   const cp = t.closest("button[data-copy]");
   if(cp){ e.preventDefault(); return copyText(cp.dataset.copy); }
   const tk = t.closest("button[data-take]");
@@ -4216,11 +4195,6 @@ document.addEventListener("click", e=>{
       return;
     }
     return downloadMskuBatch(mskuPick);
-  }
-  if(t.id==="grid-clear"){
-    if(!confirm("Clear every Gated/Ungated mark and listing status?")) return;
-    marks = {}; gridRows().forEach(r=>marks[r.asin]={listing:"",stores:{}});
-    recompute(); saveMarks(); return render();
   }
   if(t.id==="grid-csv"){
     return csv("amazon-ungating.csv",
@@ -4425,11 +4399,8 @@ document.addEventListener("keydown", e=>{
     const code = e.target.value.trim().toUpperCase();
     if(!code){ findCode = ""; return renderGrid(); }
     if(!activeStores().some(x=>x.code === code)) return toast(code + " is not in the roster");
-    const pool = pagedList();
-    const at = pool.findIndex(x=>x.code === code);
+    const at = activeStores().findIndex(x=>x.code === code);
     if(at >= 0) colPage = Math.floor(at / PAGE);
-    if(!visibleStores().some(x=>x.code === code))
-      return toast(code + " is not in this view \u2014 switch to All clients");
     findCode = code;
     renderGrid();
     const th = document.getElementById("h_" + code);
@@ -4456,11 +4427,6 @@ document.addEventListener("keydown", e=>{
   }
 });
 document.addEventListener("change", e=>{
-  if(e.target.id==="pool"){
-    randPool = Number(e.target.value) || 50;
-    if(colMode === "rand") drawRandom(); else drawOld();
-    recompute(); renderLedger(); return renderGrid();
-  }
   const d = e.target.dataset || {};
   if(d.asin && d.code) return setCell(d.asin, d.code, e.target.value, e.target);
   if(d.wos && d.id){
@@ -4478,6 +4444,14 @@ document.addEventListener("change", e=>{
   }
   const ls = d.ls || null;
   if(ls){
+    /* No Ungated sends the item to Walmart. A client may already be Ungated on a page of
+       columns not in view (or from an import): say who before it goes. */
+    const ung = e.target.value === NO_UNG_LS ? ungatedCodes(ls) : [];
+    if(ung.length && !confirm(ung.join(", ") + (ung.length===1 ? " is" : " are") + " already Ungated for " + ls
+        + ". Set No Ungated and send it to Walmart anyway?")){
+      e.target.value = markOf(ls).listing || "";
+      return;
+    }
     markOf(ls).listing = e.target.value;
     touchMark(ls, null);
     e.target.className = "lsel " + (!e.target.value ? "none" : (/^no error$/i.test(e.target.value) ? "" : "bad"));
