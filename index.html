@@ -806,6 +806,9 @@ body:not(.pa-on) #pa-tabs, body:not(.pa-on) #pa-main{display:none}
 #pa-main .warnbar{display:flex;gap:12px;align-items:center;justify-content:space-between;margin:0 0 16px}
 #pa-main .ui-tw.tall{max-height:70vh}
 #pa-main .ui-chips:empty{display:none}
+#pa-keepa .ui-card{margin-bottom:16px}
+.pa-prog{padding:2px 16px 14px}
+.pa-prog .ui-bar{margin:0 0 8px}
 /* 23 sheet columns: tight cells, long text on hover, the ASIN stays in sight */
 table.pa-tbl{font-size:13px}
 table.pa-tbl th{padding:9px 10px}
@@ -825,6 +828,7 @@ table.pa-tbl .was{color:var(--ink3);text-decoration:line-through;margin-right:6p
 <div id="pa-main" role="main">
   <div id="pa-head"></div>
   <div id="pa-note"></div>
+  <div id="pa-keepa"></div>
   <div id="pa-import"></div>
   <div class="ui-card" id="pa-card" hidden>
     <div class="ui-tools"><input type="search" class="ui-search" id="pa-q" placeholder="Find an ASIN, UPC, brand, distributor" aria-label="Find in this list">
@@ -3658,6 +3662,25 @@ function placeOf(row, v2){
   return { t:"nyc", r: !b ? "Not read from V2 yet" : s === "new" ? "Not in V2 yet"
     : s === "nodate" ? "Ungated, but the client has no activation date" : "Still being checked" };
 }
+/* Who goes to Keepa, and in what order: all that is shown, less what Keepa answered for in the last 24 hours (unless
+   nothing else is shown). Every ASIN costs tokens and a long list takes hours, so Fall Off goes last and the ones
+   waiting longest go first. */
+const keepaFresh = (r, now) => !!r.keepa_at && now - Date.parse(r.keepa_at) <= 24 * 3600 * 1000;
+function keepaQueue(list, now){
+  const age = x => x.r.keepa_at ? now - Date.parse(x.r.keepa_at) : Infinity;
+  const due = list.filter(x=>!keepaFresh(x.r, now)), off = x => x.w && x.w.t === "fall" ? 1 : 0;
+  return (due.length ? due : list).map((x, i)=>({ x, i, a:age(x) }))
+    .sort((p, q)=>off(p.x) - off(q.x) || (p.a === q.a ? 0 : q.a - p.a) || p.i - q.i).map(p=>p.x.r.asin);
+}
+const KEEPA_COST = 3;   /* tokens for one ASIN: 1 and 2 for the Buy Box */
+/* minutes until the update is done, or null while Keepa's speed is not known yet */
+function keepaMinutes(run){
+  return run.refill_rate > 0 ? Math.max(0, (run.total - run.done) * KEEPA_COST + 10 - (run.tokens_left || 0)) / run.refill_rate : null;
+}
+function longText(min){
+  const n = min < 1.5 ? [1, "minute"] : min < 90 ? [Math.round(min), "minute"] : min < 36 * 60 ? [Math.round(min / 60), "hour"] : [Math.round(min / 1440), "day"];
+  return n[0] + " " + n[1] + (n[0] === 1 ? "" : "s");
+}
 /* prime:end */
 
 const $ = id => document.getElementById(id);
@@ -3666,17 +3689,21 @@ const some = (n, w) => fmt(n) + " " + w + (n === 1 ? "" : "s");
 const when = t => new Date(t).toLocaleString("en-US", { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" });
 const PAGE = 100, V2_FRESH = 10 * 60 * 1000;
 const P = { on:false, view:"all", rows:[], have:new Map(), ready:false, reading:false, err:"", last:null,
-  v2:null, v2at:0, v2busy:false, v2err:"", q:"", sort:"", dir:1, reason:"", page:0, imp:null, ch:null, mine:new Set() };
-let rowsTurn = 0, v2Turn = 0, liveTimer = null;
+  v2:null, v2at:0, v2busy:false, v2err:"", q:"", sort:"", dir:1, reason:"", page:0, imp:null, ch:null, mine:new Set(),
+  run:null, kBusy:false, kCh:null, from:"", due:[], again:false, asked:"" };   /* from: every Keepa answer up to here is on this page */
+let rowsTurn = 0, v2Turn = 0, liveTimer = null, freshTimer = null;
 
 /* ---------- reading ---------- */
 async function readRows(){
-  const turn = ++rowsTurn, size = 1000;
+  const turn = ++rowsTurn, size = 1000; let mark = "";
   P.reading = true; P.err = ""; draw();
   try{
     const part = (from, o) => sb.from("prime_asins").select("*", o).order("pos").order("asin").range(from, from + size - 1);
+    /* a Keepa save can land between the pages below: what is newer than this is read again at the end */
+    const top = await sb.from("prime_asins").select("keepa_at").not("keepa_at", "is", null).order("keepa_at", { ascending:false }).limit(1);
+    mark = ((top.data || [])[0] || {}).keepa_at || "";
     const [first, log] = await Promise.all([part(0, { count:"exact" }),
-      sb.from("prime_imports").select("*").order("at", { ascending:false }).limit(1)]);
+      sb.from("prime_imports").select("*").order("at", { ascending:false }).limit(1), readRun()]);
     if(first.error) throw first.error;
     const more = [];
     for(let f = size; f < (first.count || 0); f += size) more.push(part(f));
@@ -3686,10 +3713,10 @@ async function readRows(){
     P.have = new Map(got.flatMap(g=>g.data).map(r=>[r.asin, r]));
     P.rows = [...P.have.values()];
     P.last = (log.data || [])[0] || null;
-    P.ready = true;
+    P.ready = true; P.from = mark;
     if(P.imp && !P.imp.queue) P.imp.plan = planImport(P.imp.rows, P.have);
   } catch(e){ if(turn === rowsTurn) P.err = e.message || String(e); }
-  if(turn === rowsTurn){ P.reading = false; draw(); }
+  if(turn === rowsTurn){ P.reading = false; draw(); if(P.ready && !P.err) await readFresh(); }
 }
 async function readV2(){
   const turn = ++v2Turn;
@@ -3706,7 +3733,13 @@ async function readV2(){
     P.v2 = { brands:new Map(Object.entries(j.brands)), fails:new Map(Object.entries(j.fails)), rasins:new Set(j.restricted_asins) };
     P.v2at = Date.now();
   } catch(e){ if(turn === v2Turn) P.v2err = e.message || String(e); }
-  if(turn === v2Turn){ P.v2busy = false; draw(); }
+  if(turn === v2Turn){ P.v2busy = false; draw(); newBrands(); }
+}
+/* rows can come in without a Refresh: V2 has to be asked about a brand it was not asked about yet, once */
+function newBrands(){
+  if(!P.v2 || P.v2busy) return;
+  const miss = [...new Set(P.rows.map(r=>brandKey(r.brand)))].filter(b=>!P.v2.brands.has(b)).sort().join("|");
+  if(miss && miss !== P.asked){ P.asked = miss; readV2(); }
 }
 async function readAll(){ await readRows(); if(!P.err) await readV2(); }
 /* every upload writes a line in prime_imports: a teammate's shows here by itself */
@@ -3716,6 +3749,97 @@ function listen(){
     if(p.new && P.mine.has(p.new.id)) return;
     clearTimeout(liveTimer); liveTimer = setTimeout(readAll, 1500);
   }).subscribe();
+  /* on its own line, so that trouble with one never silences the other */
+  P.kCh = sb.channel("prime-keepa-live").on("postgres_changes", { event:"*", schema:"public", table:"prime_keepa_runs" }, p=>{ if(p.new && p.new.id) gotRun(p.new); }).subscribe();
+  /* and looked up as well: a sleeping laptop or a dropped line misses what happened meanwhile */
+  const look = ()=>{ if(P.on && me && P.ready && !document.hidden) readRun(); };
+  setInterval(look, 30000); document.addEventListener("visibilitychange", look);
+}
+
+/* ---------- Keepa ---------- */
+/* The work itself is done on the server (prime-keepa, woken every minute by the database): this page only starts
+   it, stops it and shows how far it is. prime_keepa_runs has one row per update. */
+async function readRun(){
+  try{
+    const { data, error } = await sb.from("prime_keepa_runs").select("*").order("id", { ascending:false }).limit(1);
+    if(!error && data && data[0]) gotRun(data[0]);
+  } catch(e){ /* the list itself says when there is no connection */ }
+}
+function gotRun(run){
+  const was = P.run, same = was && run.id === was.id;
+  if(was && (run.id < was.id || (same && (run.done < was.done || (was.status !== "running" && run.status === "running"))))) return;   /* an older line, late */
+  if(same && ["status","done","changed","missed","note","tokens_left","refill_rate"].every(k=>run[k] === was[k])) return;
+  P.run = run;
+  const ended = run.status !== "running" && !(same && was.status === run.status);
+  if(P.ready && !P.reading && (!same || run.done !== was.done || ended)){   /* a full read that is going on brings it all */
+    clearTimeout(freshTimer);
+    /* the end of an update: the whole list once more, so nothing that went by is missing */
+    freshTimer = setTimeout(()=>was && ended ? readRows().then(newBrands) : readFresh(), 300);
+  }
+  if(same && was.status === "running" && run.status === "done" && P.on) toast("Keepa update done: " + fmt(run.changed) + " of " + some(run.total, "ASIN") + " changed");
+  if(same && was.status === run.status) drawKeepa(); else draw();
+}
+/* only the rows Keepa filled since the last look */
+async function readFresh(){
+  if(P.reading) return;                       /* the full read ends with one of these */
+  const turn = rowsTurn, size = 1000, since = P.from, got = [];
+  try{
+    /* one save gives all its rows the same time, so the pages are cut by position, not by that time */
+    for(let f = 0; ; f += size){
+      let q = sb.from("prime_asins").select("*");
+      q = since ? q.gt("keepa_at", since) : q.not("keepa_at", "is", null);
+      const { data, error } = await q.order("keepa_at").order("asin").range(f, f + size - 1);
+      if(error) throw error;
+      if(turn !== rowsTurn) return;
+      got.push(...data);
+      if(data.length < size) break;
+    }
+  } catch(e){
+    if(turn !== rowsTurn) return;
+    console.error(e);
+    clearTimeout(freshTimer); freshTimer = setTimeout(readFresh, 10000);
+    return;
+  }
+  if(!got.length) return;
+  const last = got[got.length - 1].keepa_at;
+  if(last > P.from) P.from = last;
+  got.forEach(r=>P.have.set(r.asin, r));
+  P.rows = [...P.have.values()];
+  if(P.imp && !P.imp.queue) P.imp.plan = planImport(P.imp.rows, P.have);
+  draw(); newBrands();
+}
+/* sends what the button said. What a teammate updated meanwhile is left out by the database. */
+async function startKeepa(){
+  const list = P.due, again = P.again;
+  if(!list.length || P.kBusy) return;
+  P.kBusy = true; draw();
+  let r; try{ r = await sb.rpc("prime_keepa_start", { p_asins:list, p_again:again }); } catch(e){ r = { error:e }; }
+  P.kBusy = false;
+  if(r.error){ toast("The Keepa update did not start: " + (r.error.message || r.error)); return readRows().then(newBrands); }
+  await readRun(); draw();
+  if(P.run && P.run.id === r.data && P.run.total < list.length) toast(some(list.length - P.run.total, "ASIN") + " left out: Keepa answered for them in the last 24 hours");
+}
+async function stopKeepa(){
+  if(!P.run || P.kBusy) return;
+  P.kBusy = true; draw();
+  let r; try{ r = await sb.rpc("prime_keepa_stop", { p_run:P.run.id }); } catch(e){ r = { error:e }; }
+  P.kBusy = false;
+  if(r.error) toast("Could not stop it: " + (r.error.message || r.error));
+  await readRun(); draw();
+}
+function drawKeepa(){
+  const el = $("pa-keepa"), run = P.run;
+  if(P.view !== "upd" || !P.ready || !run || (run.status !== "running" && run.status !== "failed")){ el.innerHTML = ""; return; }
+  if(run.status === "failed"){
+    el.innerHTML = `<div class="warnbar"><span>The Keepa update stopped after ${fmt(run.done)} of ${fmt(run.total)}: ${esc(run.note)}</span></div>`;
+    return;
+  }
+  const min = keepaMinutes(run), says = [run.note || (min == null ? "asking Keepa…" : "about " + longText(min) + " left"),
+    fmt(run.changed) + " changed", run.missed ? fmt(run.missed) + " kept their old price" : "", "started " + when(run.at) + " by " + run.by_email].filter(Boolean);
+  el.innerHTML = `<div class="ui-card"><div class="ui-tools"><span class="ui-title">Updating from Keepa: ${fmt(run.done)} of ${fmt(run.total)}</span>
+      <span class="ui-meta">${esc(says.join(" · "))}</span><span class="ui-spacer"></span><button class="btn" data-pdo="kstop" ${P.kBusy ? "disabled" : ""}>Stop</button></div>
+    <div class="pa-prog"><div class="ui-bar" role="progressbar" aria-label="Keepa update" aria-valuemin="0" aria-valuemax="${run.total}" aria-valuenow="${run.done}"><span style="width:${(100 * run.done / Math.max(1, run.total)).toFixed(1)}%"></span></div>
+      <span class="ui-meta">It goes on by itself, also with this page closed.${run.refill_rate ? " Keepa gives " + some(run.refill_rate, "token") + " a minute and each ASIN takes " + KEEPA_COST + "." : ""}</span></div></div>`;
 }
 
 /* ---------- what is on screen ---------- */
@@ -3735,7 +3859,7 @@ function shown(list){
   if(q) out = out.filter(({ r })=>[r.asin, r.upc, r.brand, r.distributor, r.notes, r.status].some(v=>v.toLowerCase().includes(q)));
   if(P.sort){
     const kind = (COLS.find(c=>c[0] === P.sort) || [])[2];
-    const val = P.sort === "where" ? x=>x.w ? TABS.findIndex(t=>t[0] === x.w.t) + " " + x.w.r : null
+    const val = P.sort === "keepa" ? x=>x.r.keepa_at || null : P.sort === "where" ? x=>x.w ? TABS.findIndex(t=>t[0] === x.w.t) + " " + x.w.r : null
       : kind === "n" ? x=>numOf(x.r[P.sort]) : kind === "d" ? x=>dateOf(x.r[P.sort]) : x=>x.r[P.sort].toLowerCase() || null;
     /* blanks stay at the end either way */
     out = out.map(x=>[val(x), x]).sort(([a], [b])=>
@@ -3753,13 +3877,19 @@ function cell(r, [k, , kind]){
     return `<td><a href="${esc(v)}" target="_blank" rel="noopener">${esc(v.replace(/^https?:\/\/(www\.)?/i, ""))}</a></td>`;
   return `<td class="${kind === "n" ? "num" : k === "asin" || k === "upc" ? "ui-code" : ""}"${v.length > 24 ? ` title="${esc(v)}"` : ""}>${esc(v)}</td>`;
 }
+const keepaCell = r => (r.keepa_at ? esc(when(r.keepa_at)) : `<span class="ui-dim">Not yet</span>`) + (r.keepa_note ? ` <span class="ui-pill thin" title="${esc(r.keepa_note)}: the old value stays">${esc(r.keepa_note)}</span>` : "");
 const ABOUT = { all:"The Prime list, with the same columns as the Asins tab. One row per ASIN: the lowest Unit Cost stays.",
   nyc:"Brands with no bucket yet in Ungate Engine V2. They still have to be checked.",
   fall:"A problem Listing Status in V2, Restricted, or no Ungated client in any bucket.",
-  upd:"The same list as All, for updating." };
+  upd:"The same list as All. Update from Keepa replaces 90Days Average (Buy Box: 90 days avg.) and 30d Sales (Bought in past month)." };
 function draw(){
   if(!P.on) return;
   const tabs = sorted(), list = tabs.get(P.view), brands = new Set(list.map(x=>brandKey(x.r.brand))).size;
+  const upd = P.view === "upd", running = !!(P.run && P.run.status === "running");
+  P.due = upd && P.ready && !running ? keepaQueue(shown(list), Date.now()) : [];
+  const due = P.due.length;
+  const again = P.again = due > 0 && shown(list).every(x=>keepaFresh(x.r, Date.now()));   /* all done today: it can be pressed, it does not call for it */
+  const order = !P.v2 && !P.v2err;   /* Fall Off goes last, and only V2 knows who that is */
   const split = !hasImport(), wait = split && !P.v2 && !!P.rows.length;
   $("pa-tabs").innerHTML = TABS.map(([k, name])=>`<button data-pv="${k}" aria-current="${k === P.view}">${name}<span class="cnt">${
     !P.ready ? "" : k !== "all" && k !== "upd" && !P.v2 ? "—" : fmt(tabs.get(k).length)}</span></button>`).join("");
@@ -3771,12 +3901,15 @@ function draw(){
         : P.v2at ? "Buckets read " + esc(when(P.v2at)) : ""}</span>
       <button class="btn" data-pdo="refresh" ${busy ? "disabled" : ""}>Refresh</button>
       ${P.rows.length && !wait ? `<button class="btn" data-pdo="csv">Download .csv</button>` : ""}
-      ${hasImport() && P.ready ? `<button class="btn${P.imp ? "" : " go"}" data-pdo="import" ${saving ? "disabled" : ""}>Import new ASINs</button>` : ""}</div></div>`;
+      ${hasImport() && P.ready ? `<button class="btn${P.imp || upd ? "" : " go"}" data-pdo="import" ${saving ? "disabled" : ""}>Import new ASINs</button>` : ""}
+      ${upd && P.ready && !running && !P.imp ? `<button class="btn${again ? "" : " go"}" data-pdo="keepa" title="${again ? "Keepa answered for all of these in the last 24 hours" : "What Keepa answered for in the last 24 hours is left out"}" ${due && !P.kBusy && !order && !P.reading ? "" : "disabled"}>${
+        P.kBusy ? "Starting…" : "Update " + (due ? fmt(due) + " " : "") + (again ? "again " : "") + "from Keepa"}</button>` : ""}</div></div>`;
 
   $("pa-note").innerHTML = P.err ? `<div class="warnbar"><span>The list could not be read: ${esc(P.err)}</span><button class="btn" data-pdo="refresh">Try again</button></div>`
     : P.v2err ? `<div class="warnbar"><span>Ungate Engine V2 could not be read (${esc(P.v2err)}). ${P.v2
         ? "The buckets below are from " + esc(when(P.v2at)) + "." : "All and Updating are complete; the other tabs need V2."}</span><button class="btn" data-pdo="v2">Try again</button></div>` : "";
   drawImport();
+  drawKeepa();
 
   const card = $("pa-card");
   card.hidden = !P.ready || !!(P.imp && hasImport());
@@ -3796,9 +3929,12 @@ function draw(){
   $("pa-table").innerHTML = !part.length ? `<div class="ui-empty"><h3>${wait ? (P.v2err ? "Waiting for V2" : "Reading the buckets from V2…")
       : !P.rows.length ? "No ASINs yet" : list.length ? "Nothing matches" : "Nothing here right now"}</h3><p>${wait && !P.v2err ? "This takes a few seconds."
       : !P.rows.length ? "Start with the Asins tab of Ungate List 3.0: in Google Sheets open the tab, then File, Download, Comma-separated values (.csv), and import that file on the All tab." : ""}</p></div>`
-    : `<table class="ui-tbl pa-tbl"><thead><tr>${COLS.map(([k, label, kind], i)=>th(k, label, kind === "n") + (i === 0 && where ? th("where", where) : "")).join("")}</tr></thead>
-      <tbody>${part.map(({ r, w })=>`<tr>${COLS.map((c, i)=>cell(r, c) + (i === 0 && where ? `<td>${pill(w)}</td>` : "")).join("")}</tr>`).join("")}</tbody></table>`;
-  $("pa-foot").textContent = P.last ? "Last upload " + when(P.last.at) + " by " + P.last.by_email + ": " + fmt(P.last.added) + " new, "
+    : `<table class="ui-tbl pa-tbl"><thead><tr>${COLS.map(([k, label, kind], i)=>th(k, label, kind === "n") + (i === 0 && where ? th("where", where) : "") + (i === 0 && upd ? th("keepa", "Keepa update") : "")).join("")}</tr></thead>
+      <tbody>${part.map(({ r, w })=>`<tr>${COLS.map((c, i)=>cell(r, c) + (i === 0 && where ? `<td>${pill(w)}</td>` : "") + (i === 0 && upd ? `<td>${keepaCell(r)}</td>` : "")).join("")}</tr>`).join("")}</tbody></table>`;
+  $("pa-foot").textContent = upd && P.run && P.run.status !== "running" ? "Last Keepa update " + when(P.run.at) + " by " + P.run.by_email + ": "
+    + fmt(P.run.done) + " of " + fmt(P.run.total) + " done" + (P.run.status === "stopped" ? ", then stopped by " + P.run.ended_by : "") + ", " + fmt(P.run.changed) + " changed"
+    + (P.run.missed ? ", " + fmt(P.run.missed) + " kept their old 90 day price (why is in Keepa update)." : ".")
+    : P.last ? "Last upload " + when(P.last.at) + " by " + P.last.by_email + ": " + fmt(P.last.added) + " new, "
     + fmt(P.last.replaced) + " replaced by a lower Unit Cost, " + fmt(P.last.kept) + " kept as they were." : "";
   $("pa-pager").innerHTML = pages < 2 ? "" : `<button class="btn sm" data-pp="-1" ${P.page ? "" : "disabled"}>Previous</button>
     &nbsp;${fmt(from + 1)}–${fmt(from + part.length)} of ${fmt(out.length)}&nbsp; <button class="btn sm" data-pp="1" ${P.page < pages - 1 ? "" : "disabled"}>Next</button>`;
@@ -3880,6 +4016,8 @@ function drawImport(){
         show === "add" ? "Added" : show === "rep" ? "Replaces the row from " + esc(x.cur.distributor || "before")
         : costOf(x.r.unit_cost) == null ? "Kept: the file has no Unit Cost for it"
         : "Kept at " + esc(x.cur.unit_cost) + (costOf(x.r.unit_cost) === costOf(x.cur.unit_cost) ? ", the same" : ", which is lower")}</td></tr>`;
+  const box = el.querySelector(".ui-tw"), at = box && P.impAt === m && P.impShow === show ? box.scrollTop : 0;
+  P.impAt = m; P.impShow = show;
   el.innerHTML = `<div class="ui-card"><div class="ui-tools"><span class="ui-title">Check before saving</span><span class="ui-meta">${esc(m.name)}</span>
       <span class="ui-spacer"></span><button class="btn" data-pdo="cancel" ${m.saving ? "disabled" : ""}>${m.queue ? "Stop here" : "Cancel"}</button>
       <button class="btn go" data-pdo="save" ${m.saving || !(m.queue || n) ? "disabled" : ""}>${m.saving ? "Saving… " + fmt(m.done) + " of " + fmt(m.queue.length)
@@ -3890,6 +4028,7 @@ function drawImport(){
     <div class="ui-tw tall"><table class="ui-tbl pa-tbl"><thead><tr><th>ASIN</th><th>Brand</th><th>Distributor</th><th class="num">Unit Cost</th><th>What happens</th></tr></thead>
       <tbody>${cut.map(line).join("")}</tbody></table></div>
     ${rows.length > cut.length ? `<div class="ui-foot"><span>The first ${fmt(cut.length)} of ${fmt(rows.length)}.</span></div>` : ""}</div>`;
+  if(at) el.querySelector(".ui-tw").scrollTop = at;
 }
 async function save(){
   const m = P.imp; if(!m || m.saving) return;
@@ -3929,7 +4068,7 @@ async function enter(){
   if(!me && sb){ draw(); await sb.auth.getSession(); if(!P.on) return; }   /* opened while the sign-in is still coming back */
   if(me){
     listen();
-    if(!P.ready) readAll(); else if(!P.v2busy && Date.now() - P.v2at > V2_FRESH) readV2();
+    if(!P.ready) readAll(); else { readRun(); if(!P.v2busy && Date.now() - P.v2at > V2_FRESH) readV2(); }
   }
   draw(); window.scrollTo(0, 0);
 }
@@ -3941,7 +4080,7 @@ $("app-switch").addEventListener("click", e=>{
 });
 $("pa-tabs").addEventListener("click", e=>{
   const b = e.target.closest("button[data-pv]"); if(!b) return;
-  P.view = b.dataset.pv; P.reason = ""; P.page = 0; if(P.sort === "where") P.sort = "";
+  P.view = b.dataset.pv; P.reason = ""; P.page = 0; if(P.sort === "where" || P.sort === "keepa") P.sort = "";
   draw(); $("pa-table").scrollTop = 0; window.scrollTo(0, 0);
 });
 $("pa-q").addEventListener("input", e=>{ P.q = e.target.value; P.page = 0; draw(); });
@@ -3955,6 +4094,8 @@ $("pa-main").addEventListener("click", e=>{
   if(d.pi){ P.imp.show = d.pi; return draw(); }
   if(d.pdo === "refresh") return readAll();
   if(d.pdo === "v2") return readV2();
+  if(d.pdo === "keepa") return startKeepa();
+  if(d.pdo === "kstop") return stopKeepa();
   if(d.pdo === "import") return $("pa-file").click();
   if(d.pdo === "cancel"){ const begun = P.imp.queue; P.imp = null; draw(); if(begun) readAll(); return; }
   if(d.pdo === "save") return save();
