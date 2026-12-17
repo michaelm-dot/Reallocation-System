@@ -3755,6 +3755,69 @@ function planFigures(rows, have){
 /* Export, for the profit tool: no thousands comma, so that every tool reads it as a number */
 const EXPORT_HEAD = ["ASIN","Unit Cost","90Days Average"];
 const exportRows = list => list.map(({ r })=>[r.asin, bundleCost(r), costOf(r.avg90)].map((v, i)=>i && v != null ? "$" + v.toFixed(2) : v ?? ""));
+/* More Stocks (owner, 2026-12-17): the Stock Quantity of an ASIN in the SKU Assessment Desk, all its SKUs added up, is more
+   than Recommended Sellable Qty x Bundle Size. Such an ASIN leaves All and Updating and is in Fall Off until an upload with
+   less. Without an RSQ, a Bundle Size or an uploaded stock it does not apply. s: the ASIN's row of prime_stock. */
+function stockLimit(r){
+  const q = numOf(r.qty), b = numOf(r.bundle);
+  return q > 0 && b > 0 ? Math.round(q * b * 1e6) / 1e6 : null;
+}
+const overStock = (r, s) => { const l = stockLimit(r); return !!s && l != null && s.stock > l; };
+/* Upload Stock: the SKU assessment tab of the desk, Export CSV with ASIN and Stock Quantity. One line per SKU; the lines of
+   an ASIN are added up. A blank Stock Quantity is 0. The same SKU twice (row_key, else Storecode with Sku) counts once; twice
+   with another ASIN or Stock Quantity, nobody can tell which is true.
+   unread: the first row of that ASIN that could not be used, so its sum may be wrong. low: the sum can only be too low then
+   (the line was not a number, not a minus or another line of the same SKU), so a sum that is already more is still true. */
+const STOCK_MAX = 2e9;   /* what the database takes */
+function parseStock(aoa){
+  const at = headAt(aoa, h=>h.includes("asin") && h.includes("stockquantity"));
+  if(at < 0) return { error: "This file needs the columns ASIN and Stock Quantity: the SKU assessment tab of the SKU Assessment Desk, Export CSV." };
+  const head = aoa[at].map(headKey), [a, s, rk, sku, sc] = ["asin","stockquantity","rowkey","sku","storecode"].map(k=>head.indexOf(k));
+  const bad = [], sums = new Map(), seen = new Map(); let lines = 0, units = 0;
+  const entry = asin => sums.get(asin) || sums.set(asin, { asin, stock:0, skus:0 }).get(asin);
+  const unread = (x, row, sure) => { if(!x.unread) x.unread = row; if(!sure) x.low = false; else if(x.low !== false) x.low = true; };
+  linesOf(aoa, at).forEach(l=>{
+    const asin = l.at(a).toUpperCase(), raw = l.at(s), n = raw === "" ? 0 : numOf(raw);
+    if(headKey(asin) === "asin") return;              /* files put one under the other */
+    const key = rk >= 0 ? l.at(rk) : sku >= 0 && sc >= 0 && l.at(sku) ? l.at(sc) + "|" + l.at(sku) : "";
+    const ok = /^[A-Z0-9]{10}$/.test(asin), was = key ? seen.get(key) : null;
+    if(was){
+      const same = was.asin === asin && was.raw === raw;
+      bad.push({ row:l.row, asin, stock:raw, why: same ? "The same SKU again" : "The same SKU again, with another " + (was.asin === asin ? "Stock Quantity" : "ASIN") });
+      if(!same){ if(was.x) unread(was.x, l.row, false); if(ok) unread(entry(asin), l.row, false); }
+      return;
+    }
+    const x = ok ? entry(asin) : null;
+    if(key) seen.set(key, { asin, raw, x });
+    const why = !ok ? (asin ? "Not an ASIN" : "No ASIN")
+      : n == null || n < 0 || !Number.isInteger(n) ? "Not a Stock Quantity" : x.stock + n > STOCK_MAX ? "More stock than can be saved" : "";
+    if(why){
+      bad.push({ row:l.row, asin, stock:raw, why });
+      if(x) unread(x, l.row, !(n < 0));               /* a minus would have made the sum smaller */
+      return;
+    }
+    lines++; units += n;
+    x.stock += n; x.skus++;
+  });
+  return { rows:[...sums.values()], bad, says:"", tot:{ lines, units, asins:[...sums.values()].filter(x=>x.skus).length } };
+}
+/* What Upload Stock would do: every ASIN of the list gets the stock in the file, 0 when the file does not have it; one with
+   a Stock Quantity that could not be read keeps what it has (unread). stock: what prime_stock has now.
+   skus / was: how many SKUs of the list's ASINs the file has, and the uploads before had. Far fewer: a filter was on. */
+function planStock(rows, have, stock){
+  const by = new Map(rows.map(x=>[x.asin, x])), out = [], back = [], ok = [], none = [], unread = [], other = [];
+  let skus = 0, was = 0;
+  have.forEach(cur=>{
+    const s = by.get(cur.asin) || { asin:cur.asin, stock:0, skus:0 }, old = stock.get(cur.asin), lim = stockLimit(cur);
+    const x = { r:s, cur, was:old ? old.stock : null, wasOver:overStock(cur, old), lim };
+    skus += s.skus; was += old ? old.skus || 0 : 0;
+    /* a sum that could be too low is still More Stocks when it is more already; else it is kept */
+    (s.unread && !(s.low && lim != null && s.stock > lim) ? unread : lim == null ? none : s.stock > lim ? out : x.wasOver ? back : ok).push(x);
+  });
+  rows.forEach(r=>{ if(!have.has(r.asin) && r.skus) other.push({ r }); });
+  out.sort((p, q)=>q.r.stock / q.lim - p.r.stock / p.lim || p.r.asin.localeCompare(q.r.asin));
+  return { out, back, ok, none, unread, other, skus, was };
+}
 /* Where an ASIN belongs: { t: tab, r: reason }. null while V2 has not been read. */
 function placeOf(row, v2){
   if(!v2) return null;
@@ -3765,6 +3828,13 @@ function placeOf(row, v2){
   if(s === "gated") return { t:"fall", r:"No Ungated Clients" };
   return { t:"nyc", r: !b ? "Not read from V2 yet" : s === "new" ? "Not in V2 yet"
     : s === "nodate" ? "Ungated, but the client has no activation date" : "Still being checked" };
+}
+/* placeOf, with More Stocks: too much stock is Fall Off whatever V2 says, and a Fall Off reason from V2 is still told first.
+   more: the numbers, for the page to show. */
+function whereOf(row, v2, s){
+  const w = placeOf(row, v2);
+  if(!overStock(row, s)) return w;
+  return { t:"fall", r: w && w.t === "fall" ? w.r : "More Stocks", more:{ stock:s.stock, lim:stockLimit(row) } };
 }
 /* Who goes to Keepa, and in what order: all that is shown, less what Keepa answered for in the last 24 hours (unless
    nothing else is shown). Every ASIN costs tokens and a long list takes hours, so Fall Off goes last and the ones
@@ -3792,7 +3862,7 @@ const fmt = n => Number(n).toLocaleString("en-US");
 const some = (n, w) => fmt(n) + " " + w + (n === 1 ? "" : "s");
 const when = t => new Date(t).toLocaleString("en-US", { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" });
 const PAGE = 100, V2_FRESH = 10 * 60 * 1000;
-const P = { on:false, view:"all", rows:[], have:new Map(), ready:false, reading:false, err:"", last:null, lastUpd:null, mark:"", read:null, wait:0, want:"asins",
+const P = { on:false, view:"all", rows:[], have:new Map(), stock:new Map(), ready:false, reading:false, err:"", last:null, lastUpd:null, lastStock:null, mark:"", read:null, wait:0, want:"asins",
   v2:null, v2at:0, v2busy:false, v2err:"", q:"", sort:"", dir:1, reason:"", page:0, imp:null, ch:null, mine:new Set(),
   run:null, kBusy:false, kCh:null, from:"", due:[], again:false, asked:"" };   /* from: every Keepa answer up to here is on this page. read: the newest readRows(). wait: a file or an Export is waiting for the list */
 let rowsTurn = 0, v2Turn = 0, liveTimer = null, freshTimer = null;
@@ -3807,23 +3877,28 @@ async function readList(){
   P.reading = true; P.err = ""; draw();
   try{
     const part = (from, o) => sb.from("prime_asins").select("*", o).order("pos").order("asin").range(from, from + size - 1);
-    const log = o => { const q = sb.from("prime_imports").select("*"); return (o ? q.eq("kind", "asins") : q.neq("kind", "asins")).order("at", { ascending:false }).limit(1); };
+    /* Stock Quantity from the SKU Assessment Desk, per ASIN (Upload Stock) */
+    const spart = (from, o) => sb.from("prime_stock").select("asin,stock,skus,at", o).order("asin").range(from, from + size - 1);
+    const log = kinds => sb.from("prime_imports").select("*").in("kind", kinds).order("at", { ascending:false }).limit(1);
     /* the log first: an upload that lands after this makes it look old again, and catchUp() comes back for it */
-    const [lines, news, upd] = await Promise.all([lastLines(), log(true), log(false)]);
+    const [lines, news, upd, stk] = await Promise.all([lastLines(), log(["asins"]), log(["cost","figures"]), log(["stock"])]);
     if(lines.error) throw lines.error;
     /* a Keepa save can land between the pages below: what is newer than this is read again at the end */
     const top = await sb.from("prime_asins").select("keepa_at").not("keepa_at", "is", null).order("keepa_at", { ascending:false }).limit(1);
     mark = ((top.data || [])[0] || {}).keepa_at || "";
-    const [first] = await Promise.all([part(0, { count:"exact" }), readRun()]);
+    const [first, sfirst] = await Promise.all([part(0, { count:"exact" }), spart(0, { count:"exact" }), readRun()]);
     if(first.error) throw first.error;
-    const more = [];
+    if(sfirst.error) throw sfirst.error;
+    const more = [], smore = [];
     for(let f = size; f < (first.count || 0); f += size) more.push(part(f));
-    const got = [first, ...await Promise.all(more)];
-    const err = got.find(g=>g.error); if(err) throw err.error;
+    for(let f = size; f < (sfirst.count || 0); f += size) smore.push(spart(f));
+    const [got, sgot] = await Promise.all([Promise.all(more), Promise.all(smore)]).then(([m, s])=>[[first, ...m], [sfirst, ...s]]);
+    const err = [...got, ...sgot].find(g=>g.error); if(err) throw err.error;
     if(turn !== rowsTurn) return;
     P.have = new Map(got.flatMap(g=>g.data).map(r=>[r.asin, r]));
     P.rows = [...P.have.values()];
-    P.last = (news.data || [])[0] || null; P.lastUpd = (upd.data || [])[0] || null;
+    P.stock = new Map(sgot.flatMap(g=>g.data).map(s=>[s.asin, s]));
+    P.last = (news.data || [])[0] || null; P.lastUpd = (upd.data || [])[0] || null; P.lastStock = (stk.data || [])[0] || null;
     P.mark = markOf(lines.data);
     P.ready = true; P.from = mark;
     replan();
@@ -3980,24 +4055,24 @@ function drawKeepa(){
 }
 
 /* ---------- what is on screen ---------- */
-const whole = () => P.view === "all" || P.view === "upd";          /* the two tabs with the whole list */
+const whole = () => P.view === "all" || P.view === "upd";          /* the two tabs with the whole list, less More Stocks */
 const checking = () => !!P.imp && KIND[P.imp.kind].view === P.view;   /* a file is being checked on this tab */
 function sorted(){
   const tabs = new Map(TABS.map(([k])=>[k, []]));
   P.rows.forEach(r=>{
-    const w = placeOf(r, P.v2), x = { r, w };
-    tabs.get("all").push(x); tabs.get("upd").push(x);
+    const w = whereOf(r, P.v2, P.stock.get(r.asin)), x = { r, w };
+    if(!(w && w.more)){ tabs.get("all").push(x); tabs.get("upd").push(x); }   /* Updating is the same list as All */
     if(w) tabs.get(w.t).push(x);
   });
   return tabs;
 }
 function shown(list){
   const q = P.q.trim().toLowerCase();
-  let out = P.reason ? list.filter(x=>x.w && x.w.r === P.reason) : list;
+  let out = P.reason ? list.filter(x=>x.w && (x.w.r === P.reason || (P.reason === "More Stocks" && x.w.more))) : list;   /* also Restricted with More Stocks */
   if(q) out = out.filter(({ r })=>[r.asin, r.upc, r.brand, r.distributor, r.notes, r.status].some(v=>v.toLowerCase().includes(q)));
   if(P.sort){
     const kind = (COLS.find(c=>c[0] === P.sort) || [])[2];
-    const val = P.sort === "keepa" ? x=>x.r.keepa_at || null : P.sort === "where" ? x=>x.w ? TABS.findIndex(t=>t[0] === x.w.t) + " " + x.w.r : null
+    const val = P.sort === "keepa" ? x=>x.r.keepa_at || null : P.sort === "stock" ? x=>{ const s = P.stock.get(x.r.asin); return s ? s.stock : null; } : P.sort === "where" ? x=>x.w ? TABS.findIndex(t=>t[0] === x.w.t) + " " + x.w.r : null
       : kind === "n" ? x=>numOf(x.r[P.sort]) : kind === "d" ? x=>dateOf(x.r[P.sort]) : x=>x.r[P.sort].toLowerCase() || null;
     /* blanks stay at the end either way */
     out = out.map(x=>[val(x), x]).sort(([a], [b])=>
@@ -4005,8 +4080,10 @@ function shown(list){
   }
   return out;
 }
+const moreText = m => "Stock Quantity " + fmt(m.stock) + " in the SKU Assessment Desk, more than Recommended Sellable Qty x Bundle Size = " + fmt(m.lim);
 const pill = w => !w ? `<span class="ui-dim">${P.v2err ? "—" : "…"}</span>`
-  : w.t === "fall" ? `<span class="ui-pill bad">${P.view === "fall" ? "" : "Fall Off · "}${esc(w.r)}</span>`
+  : w.t === "fall" ? `<span class="ui-pill bad"${w.more && w.r === "More Stocks" ? ` title="${esc(moreText(w.more))}"` : ""}>${P.view === "fall" ? "" : "Fall Off · "}${esc(w.r)}</span>${
+    w.more && w.r !== "More Stocks" ? ` <span class="ui-pill thin" title="${esc(moreText(w.more))}">More Stocks</span>` : ""}`
   : w.t === "nyc" ? `<span class="ui-pill thin" title="${esc(w.r)}">${P.view === "nyc" ? esc(w.r) : "Not Yet Checked"}</span>`
   : `<span class="ui-pill good">${TAB_NAME[w.t]}</span>`;
 function cell(r, [k, , kind]){
@@ -4016,10 +4093,16 @@ function cell(r, [k, , kind]){
   return `<td class="${kind === "n" ? "num" : k === "asin" || k === "upc" ? "ui-code" : ""}"${v.length > 24 ? ` title="${esc(v)}"` : ""}>${esc(v)}</td>`;
 }
 const keepaCell = r => (r.keepa_at ? esc(when(r.keepa_at)) : `<span class="ui-dim">Not yet</span>`) + (r.keepa_note ? ` <span class="ui-pill thin" title="${esc(r.keepa_note)}: the old value stays">${esc(r.keepa_note)}</span>` : "");
-const ABOUT = { all:"The Prime list, with the same columns as the Asins tab. One row per ASIN: the lowest Unit Cost stays, and one uploaded in Updating is not undone by an older sheet.",
+/* the ASIN's Stock Quantity from the last Upload Stock, on the Fall Off tab */
+function stockCell(r){
+  const s = P.stock.get(r.asin), lim = stockLimit(r);
+  if(!s) return `<td class="num"><span class="ui-dim">—</span></td>`;
+  return `<td class="num" title="${esc(fmt(s.skus) + " SKU" + (s.skus === 1 ? "" : "s") + " in the SKU Assessment Desk, uploaded " + when(s.at) + (lim == null ? "" : ". Recommended Sellable Qty x Bundle Size = " + fmt(lim)))}">${fmt(s.stock)}</td>`;
+}
+const ABOUT = { all:"The Prime list, with the same columns as the Asins tab. One row per ASIN: the lowest Unit Cost stays, and one uploaded in Updating is not undone by an older sheet. An ASIN with More Stocks is in Fall Off instead.",
   nyc:"Brands with no bucket yet in Ungate Engine V2. They still have to be checked.",
-  fall:"A problem Listing Status in V2, Restricted, or no Ungated client in any bucket.",
-  upd:"The same list as All. Upload the new Unit Costs, update 90Days Average and 30d Sales from Keepa, export, then import the file with the new profits." };
+  fall:"A problem Listing Status in V2, Restricted, no Ungated client in any bucket, or More Stocks: more Stock Quantity in the SKU Assessment Desk than Recommended Sellable Qty x Bundle Size. More Stocks go back to All when an Upload Stock has less; until then Keepa and Export leave them out.",
+  upd:"The same list as All. Upload the new Unit Costs, update 90Days Average and 30d Sales from Keepa, export, then import the file with the new profits. Upload Stock brings the Stock Quantity from the SKU Assessment Desk." };
 function draw(){
   if(!P.on) return;
   const tabs = sorted(), list = tabs.get(P.view), brands = new Set(list.map(x=>brandKey(x.r.brand))).size;
@@ -4040,7 +4123,8 @@ function draw(){
       ${upd ? "" : `<button class="btn" data-pdo="refresh" ${busy ? "disabled" : ""}>Refresh</button>`}
       ${P.rows.length && !wait && !upd ? `<button class="btn" data-pdo="csv">Download .csv</button>` : ""}
       ${P.view === "all" && P.ready ? `<button class="btn${P.imp ? "" : " go"}" data-pdo="asins" ${saving ? "disabled" : ""}>Import new ASINs</button>` : ""}
-      ${upd && P.ready ? `<button class="btn" data-pdo="cost" title="A file with UPC, Unit Cost and Distributor" ${saving ? "disabled" : ""}>Upload Unit Cost</button>` : ""}
+      ${upd && P.ready ? `<button class="btn" data-pdo="cost" title="A file with UPC, Unit Cost and Distributor" ${saving ? "disabled" : ""}>Upload Unit Cost</button>
+      <button class="btn" data-pdo="stock" title="The SKU assessment tab of the SKU Assessment Desk, Export CSV with ASIN and Stock Quantity, no filter" ${saving ? "disabled" : ""}>Upload Stock</button>` : ""}
       ${upd && P.ready && !running && !checking() ? `<button class="btn${again ? "" : " go"}" data-pdo="keepa" title="${again ? "Keepa answered for all of these in the last 24 hours" : "What Keepa answered for in the last 24 hours is left out"}" ${due && !P.kBusy && !order && !P.reading ? "" : "disabled"}>${
         P.kBusy ? "Starting…" : "Update " + (due ? fmt(due) + " " : "") + (again ? "again " : "") + "from Keepa"}</button>` : ""}
       ${upd && P.ready ? `<button class="btn" data-pdo="export" title="What is shown below: ASIN, Unit Cost x Bundle Size, 90Days Average" ${P.rows.length && !saving ? "" : "disabled"}>Export</button>
@@ -4056,24 +4140,26 @@ function draw(){
   card.hidden = !P.ready || checking();
   if(card.hidden) return;
   const reasons = new Map();
-  if(split) list.forEach(x=>{ if(x.w.r) reasons.set(x.w.r, (reasons.get(x.w.r) || 0) + 1); });
+  const count = r => reasons.set(r, (reasons.get(r) || 0) + 1);
+  if(split) list.forEach(x=>{ if(x.w.r) count(x.w.r); if(x.w.more && x.w.r !== "More Stocks") count("More Stocks"); });
   if(P.reason && !reasons.has(P.reason)) P.reason = "";
   $("pa-chips").innerHTML = reasons.size < 2 ? "" : [["", list.length], ...[...reasons].sort((a, b)=>b[1] - a[1])].map(([r, n])=>
     `<button class="ui-chip${r === P.reason ? " on" : ""}" data-pr="${esc(r)}" aria-pressed="${r === P.reason}">${esc(r) || "All"}<em>${fmt(n)}</em></button>`).join("");
   const out = shown(list), pages = Math.max(1, Math.ceil(out.length / PAGE));
   P.page = Math.min(P.page, pages - 1);
   const from = P.page * PAGE, part = out.slice(from, from + PAGE);
-  $("pa-meta").textContent = wait ? "" : (out.length === list.length ? "" : fmt(out.length) + " of ") + some(list.length, "ASIN") + " · " + some(brands, "brand");
-  const where = P.view === "all" ? "Bucket" : P.view === "nyc" || P.view === "fall" ? "Reason" : "";
+  $("pa-meta").textContent = wait ? (P.view === "fall" && list.length ? "Only More Stocks until the buckets are read from V2" : "") : (out.length === list.length ? "" : fmt(out.length) + " of ") + some(list.length, "ASIN") + " · " + some(brands, "brand");
+  const where = P.view === "all" ? "Bucket" : P.view === "nyc" || P.view === "fall" ? "Reason" : "", fall = P.view === "fall";
   const th = (k, label, num) => `<th${num ? ' class="num"' : ""}${P.sort === k ? ` aria-sort="${P.dir > 0 ? "ascending" : "descending"}"` : ""}>${
     label ? `<button data-ps="${k}">${esc(label)}</button>` : ""}</th>`;
   $("pa-table").innerHTML = !part.length ? `<div class="ui-empty"><h3>${wait ? (P.v2err ? "Waiting for V2" : "Reading the buckets from V2…")
       : !P.rows.length ? "No ASINs yet" : list.length ? "Nothing matches" : "Nothing here right now"}</h3><p>${wait && !P.v2err ? "This takes a few seconds."
       : !P.rows.length ? "Start with the Asins tab of Ungate List 3.0: in Google Sheets open the tab, then File, Download, Comma-separated values (.csv), and import that file on the All tab." : ""}</p></div>`
-    : `<table class="ui-tbl pa-tbl"><thead><tr>${COLS.map(([k, label, kind], i)=>th(k, label, kind === "n") + (i === 0 && where ? th("where", where) : "") + (i === 0 && upd ? th("keepa", "Keepa update") : "")).join("")}</tr></thead>
-      <tbody>${part.map(({ r, w })=>`<tr>${COLS.map((c, i)=>cell(r, c) + (i === 0 && where ? `<td>${pill(w)}</td>` : "") + (i === 0 && upd ? `<td>${keepaCell(r)}</td>` : "")).join("")}</tr>`).join("")}</tbody></table>`;
-  const lu = P.lastUpd, k = P.run;
+    : `<table class="ui-tbl pa-tbl"><thead><tr>${COLS.map(([k, label, kind], i)=>th(k, label, kind === "n") + (i === 0 && where ? th("where", where) : "") + (i === 0 && fall ? th("stock", "Stock Quantity", true) : "") + (i === 0 && upd ? th("keepa", "Keepa update") : "")).join("")}</tr></thead>
+      <tbody>${part.map(({ r, w })=>`<tr>${COLS.map((c, i)=>cell(r, c) + (i === 0 && where ? `<td>${pill(w)}</td>` : "") + (i === 0 && fall ? stockCell(r) : "") + (i === 0 && upd ? `<td>${keepaCell(r)}</td>` : "")).join("")}</tr>`).join("")}</tbody></table>`;
+  const lu = P.lastUpd, k = P.run, ls = P.lastStock;
   $("pa-foot").textContent = upd ? [!lu ? "" : (lu.kind === "cost" ? "Last Unit Cost upload " : "Last Import ") + when(lu.at) + " by " + lu.by_email + ": " + some(lu.replaced, "ASIN") + " changed.",
+    !ls ? "" : "Last Stock upload " + when(ls.at) + " by " + ls.by_email + ": " + some(tabs.get("fall").filter(x=>x.w.more).length, "ASIN") + " in Fall Off for More Stocks now.",
     !k || k.status === "running" ? "" : "Last Keepa update " + when(k.at) + " by " + k.by_email + ": "
     + fmt(k.done) + " of " + fmt(k.total) + " done" + (k.status === "stopped" ? ", then stopped by " + k.ended_by : "") + ", " + fmt(k.changed) + " changed"
     + (k.gone ? ", " + fmt(k.gone) + " Not Available" : "") + (k.missed > k.gone ? ", " + fmt(k.missed - k.gone) + " kept their old 90 day price (why is in Keepa update)." : ".")].filter(Boolean).join(" ")
@@ -4084,7 +4170,7 @@ function draw(){
 }
 
 /* ---------- files ---------- */
-/* The three files this page takes. view: the tab it belongs to. is: is this the header row? key: what cellText() has to know
+/* The four files this page takes. view: the tab it belongs to. is: is this the header row? key: what cellText() has to know
    about a column. send: what goes to the database, which decides again by itself (rpc). */
 const KIND = {
   asins:{ view:"all", rpc:"prime_import", parse:parseRows, plan:planImport, is:h=>h.includes("asin") && h.includes("brand"),
@@ -4099,6 +4185,10 @@ const KIND = {
     key:x=>/^roi/.test(x) ? "percent" : "",
     /* the ones with the same figures go too: their quantity may still be from before the formula */
     send:p=>[...p.diff, ...p.set, ...p.same].map(({ r })=>({ asin:r.asin, ppu:r.ppu, roi:r.roi, break_even:r.break_even, buy:r.buy })) },
+  /* every ASIN of the list, in one go: a stock is only true next to the others of the same file */
+  stock:{ view:"upd", rpc:"prime_set_stock", size:5000, lines:200000, parse:parseStock, plan:(rows, have)=>planStock(rows, have, P.stock),
+    is:h=>h.includes("asin") && h.includes("stockquantity"), key:()=>"",
+    send:p=>[...p.out, ...p.back, ...p.ok, ...p.none].map(({ r, cur })=>({ asin:cur.asin, stock:r.stock, skus:r.skus })) },
 };
 /* an .xlsx cell, written the way the sheet shows it */
 function cellText(c, key){
@@ -4115,35 +4205,44 @@ function cellText(c, key){
   if(plain && ["unit_cost","avg90","ppu","break_even","total","p30"].includes(key)) return "$" + c.v.toFixed(2);
   return String(c.w ?? c.v);
 }
+/* cut: the file has more lines than are read */
+/* hit: it has the header this kind looks for */
 function sheetRows(ws, kind){
   if(!ws || !ws["!ref"]) return [];
-  const g = XLSX.utils.decode_range(ws["!ref"]), w = Math.min(g.e.c, 300), out = []; let keys = [];
-  for(let r = g.s.r; r <= Math.min(g.e.r, 60000); r++){
+  const g = XLSX.utils.decode_range(ws["!ref"]), w = Math.min(g.e.c, 300), out = [], last = kind.lines || 60000; let keys = [], end = g.e.r;
+  if(end > last){   /* a sheet can say it is longer than its last filled line */
+    end = g.s.r;
+    for(const k in ws) if(k[0] !== "!" && ws[k] && ws[k].v != null && String(ws[k].v).trim() !== "") end = Math.max(end, XLSX.utils.decode_cell(k).r);
+  }
+  out.cut = end > last;
+  for(let r = g.s.r; r <= Math.min(end, last); r++){
     const line = [];
     for(let c = 0; c <= w; c++) line.push(cellText(ws[XLSX.utils.encode_cell({ r, c })], keys[c]));
     if(!keys.length && out.length < 10){
       const h = line.map(headKey);
-      if(kind.is(h)) keys = h.map(kind.key);
+      if(kind.is(h)){ keys = h.map(kind.key); out.hit = true; }
     }
     out.push(line);
   }
   return out;
 }
+/* a stock file has to be read whole: an ASIN it leaves out counts as 0. stop: no other tab of the workbook is tried */
+const parsed = (aoa, kind) => aoa.cut && kind.lines && aoa.hit ? { error:"This file has more than " + kind.lines.toLocaleString("en-US") + " lines. Nothing was read.", stop:true } : kind.parse(aoa);
 async function readFile(file, kind){
   const buf = await file.arrayBuffer();
   if(/\.(csv|tsv|txt)$/i.test(file.name)){
     let text;
     try{ text = new TextDecoder("utf-8", { fatal:true }).decode(buf); } catch(e){ text = new TextDecoder("windows-1252").decode(buf); }
     const wb = XLSX.read(text.replace(/^﻿/, ""), { type:"string", raw:true });   /* raw: every cell stays the text it is */
-    return { tab:"", ...kind.parse(sheetRows(wb.Sheets[wb.SheetNames[0]], kind)) };
+    return { tab:"", ...parsed(sheetRows(wb.Sheets[wb.SheetNames[0]], kind), kind) };
   }
   /* a whole workbook: its Asins tab, else the first tab with the right header */
   const wb = XLSX.read(buf, { type:"array", cellNF:true });
   const names = wb.SheetNames.slice().sort((a, b)=>(headKey(b) === "asins") - (headKey(a) === "asins"));
   let first = null;
   for(const n of names){
-    const p = { tab:n, ...kind.parse(sheetRows(wb.Sheets[n], kind)) };
-    if(!p.error) return p;
+    const p = { tab:n, ...parsed(sheetRows(wb.Sheets[n], kind), kind) };
+    if(!p.error || p.stop) return p;
     first = first || p;
   }
   return first || { error:"The file has no sheet." };
@@ -4172,7 +4271,7 @@ async function takeFile(file, name = P.want){
   });
   if(turn !== fileTurn || held()) return;
   if(p.error) return toast(p.error);
-  P.imp = { kind:name, name:file.name + (p.tab ? " (" + p.tab + ")" : ""), rows:p.rows, bad:p.bad, missing:p.missing || [], says:p.says || "",
+  P.imp = { kind:name, name:file.name + (p.tab ? " (" + p.tab + ")" : ""), rows:p.rows, bad:p.bad, missing:p.missing || [], says:p.says || "", tot:p.tot || null,
     plan:kind.plan(p.rows, P.have), show:"", id:"", queue:null, done:0, saving:false, err:"" };
   draw(); window.scrollTo(0, 0);
 }
@@ -4218,6 +4317,24 @@ const CHECK = {
           return wasNow(numOf(x.cur[k]) === x.r[k] ? null : x.cur[k] || "none", now); }).join("")}<td${x.off ? ` title="${esc(x.off)}"` : ""}>${
           x.off ? (show === "skip" ? "Skipped: worked out with " : "Saved, but worked out with ") + esc(x.off) : show === "same" ? "Only the quantity and Status are checked" : "Replaced"}</td></tr>` };
   },
+  stock(m){
+    const { out, back, ok, none, unread, other, skus, was } = m.plan, t = m.tot;
+    const now = x => (x.wasOver ? "Stays in Fall Off" : "To Fall Off, More Stocks") + (x.r.unread ? " (row " + fmt(x.r.unread) + " could not be used; the rest is more already)" : "");
+    const few = was > 0 && skus < 0.8 * was;   /* a filter was on, or another file: the rest would count as 0 */
+    return { n:out.length + back.length + ok.length + none.length, after:few ? " anyway" : "", head:["ASIN","Brand","#Stock Quantity","#RSQ x Bundle Size","What happens"],
+      groups:[["out","More Stocks", out], ["back","Back to All", back], ["ok","Not More Stocks", ok], ["none","No RSQ or Bundle Size", none], ["unread","Kept as they are", unread], ["other","Not in the list", other]],
+      warn:few ? "This file has " + some(skus, "SKU") + " of the list's ASINs; the last upload had " + fmt(was) + ". Was a filter on in the SKU assessment tab? What is not in the file is saved as 0. Export again with no filter, or save anyway." : "",
+      says:["The file: " + some(t.lines, "SKU") + " of " + some(t.asins, "ASIN") + ", " + fmt(t.units) + " units in all. Check that the SKU assessment tab shows the same units with no filter on. ASINs of the list that are not in the file are saved as 0.",
+        "More Stocks: more Stock Quantity than Recommended Sellable Qty x Bundle Size. They leave All and Updating for Fall Off, and come back with an upload that has less.",
+        unread.length ? "Kept as they are: a line of theirs in the file could not be used, so their sum may be wrong." : ""],
+      line:(x, show)=>show === "bad" ? badLine({ row:x.row, why:x.why, num:2 }, x.asin || "—", "", x.stock, "")
+        : show === "other" ? `<tr><td class="ui-code">${esc(x.r.asin)}</td><td></td><td class="num">${fmt(x.r.stock)}</td><td></td><td>Not in the list, not saved</td></tr>`
+        : `<tr><td class="ui-code">${esc(x.cur.asin)}</td><td>${esc(x.cur.brand)}</td>${show === "unread" ? `<td class="num">${x.was == null ? "—" : fmt(x.was)}</td>`
+          : wasNow(x.was == null || x.was === x.r.stock ? null : fmt(x.was), fmt(x.r.stock))}<td class="num">${
+          x.lim == null ? "—" : esc((x.cur.qty || "").trim() + " x " + (x.cur.bundle || "").trim() + " = " + fmt(x.lim))}</td><td>${
+          show === "out" ? now(x) : show === "back" ? "Back to All" : show === "unread" ? "Kept" + (x.was == null ? "" : " at " + fmt(x.was)) + ": row " + fmt(x.r.unread) + " could not be used" + (x.r.skus ? " (the rest has " + fmt(x.r.stock) + ")" : "") : show === "none" ? "Not checked: no " + [numOf(x.cur.qty) > 0 ? "" : "Recommended Sellable Qty", numOf(x.cur.bundle) > 0 ? "" : "Bundle Size"].filter(Boolean).join(" or ")
+          : x.r.skus ? "Stays in All" : "Stays in All, not in the file"}</td></tr>` };
+  },
 };
 function drawImport(){
   const el = $("pa-import"), m = P.imp;
@@ -4231,7 +4348,8 @@ function drawImport(){
   el.innerHTML = `<div class="ui-card"><div class="ui-tools"><span class="ui-title">Check before saving</span><span class="ui-meta">${esc(m.name)}</span>
       <span class="ui-spacer"></span><button class="btn" data-pdo="cancel" ${m.saving ? "disabled" : ""}>${m.queue ? "Stop here" : "Cancel"}</button>
       <button class="btn go" data-pdo="save" ${m.saving || P.wait || !(m.queue || n) ? "disabled" : ""}>${m.saving ? "Saving… " + fmt(m.done) + " of " + fmt(m.queue.length)
-        : m.queue ? "Continue saving" : n ? (c.go || "Save") + " " + some(n, "ASIN") : "Nothing to save"}</button></div>
+        : m.queue ? "Continue saving" : n ? (c.go || "Save") + " " + some(n, "ASIN") + (c.after || "") : "Nothing to save"}</button></div>
+    ${c.warn ? `<div class="warnbar"><span>${esc(c.warn)}</span></div>` : ""}
     <div class="ui-tools"><div class="ui-chips">${groups.map(([k, name, l])=>`<button class="ui-chip${k === show ? " on" : ""}" data-pi="${k}" aria-pressed="${k === show}" ${l.length ? "" : "disabled"}>${name}<em>${fmt(l.length)}</em></button>`).join("")}</div>
       ${redo}<span class="ui-meta">${esc(says)}</span></div>
     ${m.err ? `<div class="ui-tools" style="color:var(--flag)">${esc(m.err)}</div>` : ""}
@@ -4257,7 +4375,7 @@ async function save(){
     if(log && log.added + log.replaced + log.kept === next){ m.sum = log; m.done = next; }
   }
   while(m.done < m.queue.length){
-    const part = m.queue.slice(m.done, m.done + 1000);
+    const part = m.queue.slice(m.done, m.done + (kind.size || 1000));
     let r; try{ r = await sb.rpc(kind.rpc, { p_rows:part, p_file:m.name, p_import:m.id }); } catch(e){ r = { error:e }; }
     if(r.error){
       m.saving = false;
@@ -4269,6 +4387,11 @@ async function save(){
     m.done += part.length; draw();
   }
   if(P.imp === m) P.imp = null;
+  if(m.kind === "stock"){   /* told as the list has it now, the same count as the Updating tab's foot */
+    await readRows(); newBrands();
+    const more = sorted().get("fall").filter(x=>x.w.more).length, back = m.plan.back.length;
+    return toast("Stock saved: " + some(more, "ASIN") + " in Fall Off for More Stocks" + (back ? ", " + fmt(back) + " back to All" : ""));
+  }
   if(!news){
     toast((m.kind === "cost" ? "Unit Cost" : "Profit, ROI and Break Even") + " saved: " + some(m.sum.changed || 0, "ASIN") + " changed" + (m.kind === "cost" && m.sum.same ? ", " + fmt(m.sum.same) + " the same" : "") + (m.left ? ", " + fmt(m.left) + " not saved because of another cost" : ""));
     await readRows(); return newBrands();
@@ -4305,7 +4428,7 @@ $("app-switch").addEventListener("click", e=>{
 });
 $("pa-tabs").addEventListener("click", e=>{
   const b = e.target.closest("button[data-pv]"); if(!b) return;
-  P.view = b.dataset.pv; P.reason = ""; P.page = 0; if(P.sort === "where" || P.sort === "keepa") P.sort = "";
+  P.view = b.dataset.pv; P.reason = ""; P.page = 0; if(["where","keepa","stock"].includes(P.sort)) P.sort = "";
   draw(); $("pa-table").scrollTop = 0; window.scrollTo(0, 0);
 });
 $("pa-q").addEventListener("input", e=>{ P.q = e.target.value; P.page = 0; draw(); });
@@ -4327,9 +4450,9 @@ $("pa-main").addEventListener("click", e=>{
   if(d.pdo === "cancel"){ const begun = P.imp.queue; P.imp = null; draw(); if(begun) readAll(); return; }
   if(d.pdo === "save") return save();
   if(d.pdo === "csv"){
-    const why = P.view === "fall" || P.view === "nyc";
-    return csv("Prime Asins - " + TAB_NAME[P.view] + ".csv", [...COLS.map(c=>c[1]), ...(why ? ["Reason"] : [])],
-      shown(sorted().get(P.view)).map(({ r, w })=>[...COLS.map(c=>r[c[0]]), ...(why ? [w.r] : [])]));
+    const why = P.view === "fall" || P.view === "nyc", fall = P.view === "fall", st = r => { const s = P.stock.get(r.asin); return s ? s.stock : ""; };
+    return csv("Prime Asins - " + TAB_NAME[P.view] + ".csv", [...COLS.map(c=>c[1]), ...(why ? ["Reason"] : []), ...(fall ? ["Stock Quantity"] : [])],
+      shown(sorted().get(P.view)).map(({ r, w })=>[...COLS.map(c=>r[c[0]]), ...(why ? [w.r + (w.more && w.r !== "More Stocks" ? ", More Stocks" : "")] : []), ...(fall ? [st(r)] : [])]));
   }
 });
 })();
