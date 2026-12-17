@@ -3832,6 +3832,52 @@ function planStock(rows, have, stock){
   out.sort((p, q)=>q.r.stock / q.lim - p.r.stock / p.lim || p.r.asin.localeCompare(q.r.asin));
   return { out, back, ok, none, unread, other, skus, was };
 }
+/* Upload Keepa file (owner, 2026-12-18): keepa.com, Product Viewer, Export (.xlsx or .csv) with ASIN, Buy Box: 90 days avg.
+   and Bought in past month. What a Keepa answer does, without the tokens (prime_set_keepa in the database does it again):
+   90Days Average = the Buy Box average, none = the old one stays; 30d Sales = Bought in past month, none = emptied.
+   Keepa names the columns in more than one way ("Buy Box 🚚: 90 days avg.", "Monthly Sales Trends: Bought in past month"). */
+const KEEPA_AVG = k => k === "buybox90daysavg", KEEPA_SOLD = k => k === "boughtinpastmonth" || k === "monthlysalestrendsboughtinpastmonth";
+const KEEPA_NO_AVG = "No Buy Box price in 90 days";   /* the note the Keepa button writes too */
+const KEEPA_GONE = ["Not on Keepa", "No data on Keepa"];   /* what the Keepa button writes when Keepa has no product */
+const noValue = t => t === "" || /^[-–—]$/.test(t);
+const commaCents = t => /,(?!\d{3}(?!\d))/.test(t);   /* 10,46 or 1.234,50: another country's way, not read as 1046 */
+function parseKeepa(aoa){
+  const at = headAt(aoa, h=>h.includes("asin") && h.some(KEEPA_AVG) && h.some(KEEPA_SOLD));
+  if(at < 0) return { error: "This file needs the columns ASIN, Buy Box: 90 days avg. and Bought in past month: keepa.com, Product Viewer, Export." };
+  const head = aoa[at].map(headKey), a = head.indexOf("asin"), v = head.findIndex(KEEPA_AVG), s = head.findIndex(KEEPA_SOLD), ti = head.indexOf("title"), br = head.indexOf("brand"), bad = [], good = [];
+  linesOf(aoa, at).forEach(l=>{
+    const asin = l.at(a).toUpperCase(), avgT = l.at(v), soldT = l.at(s);
+    if(headKey(asin) === "asin") return;              /* files put one under the other */
+    if(!asin && noValue(avgT) && noValue(soldT)) return;   /* Keepa's last line: Exported on ... by Keepa.com */
+    const n = noValue(avgT) ? null : numOf(avgT), sold = noValue(soldT) ? null : numOf(soldT);
+    /* Keepa writes no price, or -1, when there was no Buy Box */
+    const x = { row:l.row, asin, avgT, soldT, avg: n == null || n <= 0 ? null : Math.round(n * 100) / 100, sold: sold || null };
+    /* a line with only the ASIN: Keepa has no data on it (the Keepa button says No data on Keepa), so it is not an answer */
+    x.known = x.avg != null || x.sold != null || !!(l.at(ti) || l.at(br));
+    const why = !/^[A-Z0-9]{10}$/.test(asin) ? (asin ? "Not an ASIN" : "No ASIN")
+      : !noValue(avgT) && (n == null || commaCents(avgT) || (n > 0 && x.avg < 0.01) || n >= 1e6) ? "Not a price in Buy Box: 90 days avg."
+      : !noValue(soldT) && (sold == null || commaCents(soldT) || sold < 0 || !Number.isInteger(sold) || sold > 2e9) ? "Not a number in Bought in past month" : "";
+    if(why) bad.push({ ...x, why }); else good.push(x);
+  });
+  const one = single(good, x=>x.asin, (p, q)=>p.avg === q.avg && p.sold === q.sold, "In the file more than once, with different numbers");
+  return { rows:one.rows, bad:[...bad, ...one.bad].sort((p, q)=>p.row - q.row), says:"" };
+}
+/* set: a number changes. back: Keepa had said it is gone, the file has it (its Notes follow its Status again). same: nothing
+   changes (Keepa update still says when). blank: only the ASIN in the file, not sent. none: not in the list. out: list ASINs not
+   in the file, they stay as they are. The same rules as prime_set_keepa(). */
+const salesOther = (now, was) => numOf(now) !== numOf(was) || (numOf(was) == null && String(was ?? "").replace(/\s/g, "") !== now);
+function planKeepa(rows, have){
+  const set = [], same = [], back = [], blank = [], none = [];
+  rows.forEach(r=>{
+    const cur = have.get(r.asin);
+    if(!cur) return none.push({ r, why:"Not in the list, not added" });
+    if(!r.known) return blank.push({ r, cur });
+    const avg90 = r.avg == null ? cur.avg90 || "" : money(r.avg), sales30 = r.sold > 0 ? String(r.sold) : "";
+    const x = { r, cur, avg90, sales30, keptAvg: r.avg == null, avgDiff: costOf(avg90) !== costOf(cur.avg90), salesDiff: salesOther(sales30, cur.sales30) };
+    (KEEPA_GONE.includes(cur.keepa_note || "") ? back : x.avgDiff || x.salesDiff ? set : same).push(x);
+  });
+  return { set, same, back, blank, none, out: have.size - set.length - same.length - back.length - blank.length };
+}
 /* Where an ASIN belongs: { t: tab, r: reason }. null while V2 has not been read. */
 function placeOf(row, v2){
   if(!v2) return null;
@@ -3921,7 +3967,7 @@ async function readList(){
     /* the log first: an upload that lands after this makes it look old again, and catchUp() comes back for it */
     /* and the newest note line: what comes after it, syncNotes() reads */
     const noteLast = sb.from("prime_note_log").select("id").order("id", { ascending:false }).limit(1);
-    const [lines, news, upd, stk, nl] = await Promise.all([lastLines(), log(["asins"]), log(["cost","figures"]), log(["stock"]), noteLast]);
+    const [lines, news, upd, stk, nl, kf] = await Promise.all([lastLines(), log(["asins"]), log(["cost","figures"]), log(["stock"]), noteLast, log(["keepa"])]);
     if(lines.error) throw lines.error;
     /* a Keepa save can land between the pages below: what is newer than this is read again at the end */
     const top = await sb.from("prime_asins").select("keepa_at").not("keepa_at", "is", null).order("keepa_at", { ascending:false }).limit(1);
@@ -3941,7 +3987,7 @@ async function readList(){
     if(!nl.error) P.noteTop = ((nl.data || [])[0] || {}).id || 0;
     P.rows = [...P.have.values()];
     P.stock = new Map(sgot.flatMap(g=>g.data).map(s=>[s.asin, s]));
-    P.last = (news.data || [])[0] || null; P.lastUpd = (upd.data || [])[0] || null; P.lastStock = (stk.data || [])[0] || null;
+    P.last = (news.data || [])[0] || null; P.lastUpd = (upd.data || [])[0] || null; P.lastStock = (stk.data || [])[0] || null; P.lastKf = (kf.data || [])[0] || null;
     P.mark = markOf(lines.data);
     P.ready = true; P.from = mark;
     replan();
@@ -4297,7 +4343,7 @@ function stockCell(r){
 const ABOUT = { all:"The Prime list, with the same columns as the Asins tab. One row per ASIN: the lowest Unit Cost stays, and one uploaded in Updating is not undone by an older sheet. An ASIN with More Stocks or an ROI below -15% is in Fall Off instead.",
   nyc:"Brands with no bucket yet in Ungate Engine V2. They still have to be checked.",
   fall:"A problem Listing Status in V2, Restricted, no Ungated client in any bucket, More Stocks (more Stock Quantity in the SKU Assessment Desk than Recommended Sellable Qty x Bundle Size) or an ROI % below -15%. More Stocks go back to All when an Upload Stock has less, ROI below -15% when an Import brings a better ROI; until then Keepa and Export leave them out.",
-  upd:"The same list as All. Upload the new Unit Costs, update 90Days Average and 30d Sales from Keepa, export, then import the file with the new profits. Upload Stock brings the Stock Quantity from the SKU Assessment Desk. Pick a note in Notes: Ctrl+Z undoes your last change, Ctrl+Y does it again." };
+  upd:"The same list as All. Upload the new Unit Costs, update 90Days Average and 30d Sales from Keepa (or upload keepa.com's Product Viewer export: Upload Keepa file), export, then import the file with the new profits. Upload Stock brings the Stock Quantity from the SKU Assessment Desk. Pick a note in Notes: Ctrl+Z undoes your last change, Ctrl+Y does it again." };
 /* the control that has the focus is drawn again: its new copy gets the focus back, so a keyboard user keeps the place */
 function focusKey(){
   const a = document.activeElement;
@@ -4336,7 +4382,8 @@ function drawAll(){
       ${P.rows.length && !wait && !upd ? `<button class="btn" data-pdo="csv">Download .csv</button>` : ""}
       ${P.view === "all" && P.ready ? `<button class="btn${P.imp ? "" : " go"}" data-pdo="asins" ${saving ? "disabled" : ""}>Import new ASINs</button>` : ""}
       ${upd && P.ready ? `<button class="btn" data-pdo="cost" title="A file with UPC, Unit Cost and Distributor" ${saving ? "disabled" : ""}>Upload Unit Cost</button>
-      <button class="btn" data-pdo="stock" title="The SKU assessment tab of the SKU Assessment Desk, Export CSV with ASIN and Stock Quantity, no filter" ${saving ? "disabled" : ""}>Upload Stock</button>` : ""}
+      <button class="btn" data-pdo="stock" title="The SKU assessment tab of the SKU Assessment Desk, Export CSV with ASIN and Stock Quantity, no filter" ${saving ? "disabled" : ""}>Upload Stock</button>
+      <button class="btn" data-pdo="kfile" title="${running ? "Not while Update from Keepa is running" : "keepa.com, Product Viewer, Export with ASIN, Buy Box: 90 days avg. and Bought in past month"}" ${saving || running ? "disabled" : ""}>Upload Keepa file</button>` : ""}
       ${upd && P.ready && !running && !checking() ? `<button class="btn${again ? "" : " go"}" data-pdo="keepa" title="${again ? "Keepa answered for all of these in the last 24 hours" : "What Keepa answered for in the last 24 hours is left out"}" ${due && !P.kBusy && !order && !P.reading ? "" : "disabled"}>${
         P.kBusy ? "Starting…" : "Update " + (due ? fmt(due) + " " : "") + (again ? "again " : "") + "from Keepa"}</button>` : ""}
       ${upd && P.ready ? `<button class="btn" data-pdo="export" title="What is shown below: ASIN, Unit Cost x Bundle Size, 90Days Average" ${P.rows.length && !saving ? "" : "disabled"}>Export</button>
@@ -4375,6 +4422,7 @@ function drawAll(){
   const lu = P.lastUpd, k = P.run, ls = P.lastStock;
   $("pa-foot").textContent = upd ? [!lu ? "" : (lu.kind === "cost" ? "Last Unit Cost upload " : "Last Import ") + when(lu.at) + " by " + lu.by_email + ": " + some(lu.replaced, "ASIN") + " changed.",
     !ls ? "" : "Last Stock upload " + when(ls.at) + " by " + ls.by_email + ": " + some(tabs.get("fall").filter(x=>x.w.more).length, "ASIN") + " in Fall Off for More Stocks now.",
+    !P.lastKf ? "" : "Last Keepa file upload " + when(P.lastKf.at) + " by " + P.lastKf.by_email + ": " + some(P.lastKf.replaced, "ASIN") + " changed.",
     !k || k.status === "running" ? "" : "Last Keepa update " + when(k.at) + " by " + k.by_email + ": "
     + fmt(k.done) + " of " + fmt(k.total) + " done" + (k.status === "stopped" ? ", then stopped by " + k.ended_by : "") + ", " + fmt(k.changed) + " changed"
     + (k.gone ? ", " + fmt(k.gone) + " Not Available" : "") + (k.missed > k.gone ? ", " + fmt(k.missed - k.gone) + " kept their old 90 day price (why is in Keepa update)." : ".")].filter(Boolean).join(" ")
@@ -4385,7 +4433,7 @@ function drawAll(){
 }
 
 /* ---------- files ---------- */
-/* The four files this page takes. view: the tab it belongs to. is: is this the header row? key: what cellText() has to know
+/* The files this page takes. view: the tab it belongs to. is: is this the header row? key: what cellText() has to know
    about a column. send: what goes to the database, which decides again by itself (rpc). */
 const KIND = {
   asins:{ view:"all", rpc:"prime_import", parse:parseRows, plan:planImport, is:h=>h.includes("asin") && h.includes("brand"),
@@ -4404,12 +4452,18 @@ const KIND = {
   stock:{ view:"upd", rpc:"prime_set_stock", size:5000, lines:200000, parse:parseStock, plan:(rows, have)=>planStock(rows, have, P.stock),
     is:h=>h.includes("asin") && h.includes("stockquantity"), key:()=>"",
     send:p=>[...p.out, ...p.back, ...p.ok, ...p.none].map(({ r, cur })=>({ asin:cur.asin, stock:r.stock, skus:r.skus })) },
+  /* Upload Keepa file. Not "keepa": that is the Update from Keepa button. The same numbers go too: Keepa update says when. */
+  kfile:{ view:"upd", rpc:"prime_set_keepa", parse:parseKeepa, plan:planKeepa, is:h=>h.includes("asin") && h.some(KEEPA_AVG),
+    key:x=>KEEPA_AVG(x) ? "kavg" : "",
+    send:p=>[...p.set, ...p.back, ...p.same].map(({ r, cur })=>({ asin:cur.asin, avg:r.avg, sold:r.sold })) },
 };
 /* an .xlsx cell, written the way the sheet shows it */
 function cellText(c, key){
   if(!c || c.v == null) return "";
   if(key === "amazon_link" && c.l && c.l.Target && !/^https?:/i.test(String(c.v))) return c.l.Target;
   if(c.t !== "n") return String(c.w ?? c.v);
+  /* Keepa's Buy Box: the number itself, not as shown (a format with no cents would round it); another currency stays text and is refused */
+  if(key === "kavg" && !/[€£¥₹]|\[\$[^$\-\]]/.test(c.z || "")) return String(c.v);
   const plain = !c.z || c.z === "General" || c.z === "@";
   if(key === "percent" && /%/.test(c.z || "")) return (c.v * 100).toFixed(2) + "%";
   if((key === "date_last_reviewed" || key === "pr_date") && !plain && XLSX.SSF.is_date(c.z)){
@@ -4532,6 +4586,23 @@ const CHECK = {
           return wasNow(numOf(x.cur[k]) === x.r[k] ? null : x.cur[k] || "none", now); }).join("")}<td${x.off ? ` title="${esc(x.off)}"` : ""}>${
           x.off ? (show === "skip" ? "Skipped: worked out with " : "Saved, but worked out with ") + esc(x.off) : show === "same" ? "Only the quantity and Status are checked" : "Replaced"}</td></tr>` };
   },
+  kfile(m){
+    const { set, same, back, blank, none, out } = m.plan, kept = [...set, ...back, ...same].filter(x=>x.keptAvg).length;
+    return { n:set.length + back.length + same.length, head:["ASIN","Brand","#90Days Average","#30d Sales","What happens"],
+      groups:[["set","New numbers", set], ["back","Back on Keepa", back], ["same","Same numbers", same], ["blank","No data in the file", blank], ["none","Not in the list", none]],
+      says:["90Days Average = Buy Box: 90 days avg., 30d Sales = Bought in past month, as Update from Keepa does. Profit, ROI and Status follow at the next Import.",
+        back.length ? "Back on Keepa: Keepa had said " + (back.length === 1 ? "it is" : "they are") + " gone (Not Available); the file has " + (back.length === 1 ? "it, so its Notes follow its" : "them, so their Notes follow their") + " Status again." : "",
+        kept ? some(kept, "ASIN") + " without a Buy Box average in the file " + (kept === 1 ? "keeps its" : "keep their") + " 90Days Average." : "",
+        blank.length ? some(blank.length, "ASIN") + " of the list " + (blank.length === 1 ? "has" : "have") + " only the ASIN in the file (no Brand, Title, Buy Box or sales): Keepa has no data on "
+          + (blank.length === 1 ? "it, so it stays as it is." : "them, so they stay as they are.") : "",
+        out > 0 ? some(out, "ASIN") + " of the list " + (out === 1 ? "is not in the file: it stays as it is." : "are not in the file: they stay as they are.") : ""],
+      line:(x, show)=>show === "bad" || show === "none" ? badLine({ row:(x.r || x).row, why:x.why, num:2 }, (x.r || x).asin || "—", "", (x.r || x).avgT, (x.r || x).soldT)
+        : show === "blank" ? `<tr><td class="ui-code">${esc(x.cur.asin)}</td><td>${esc(x.cur.brand)}</td>${wasNow(null, x.cur.avg90 || "—")}${wasNow(null, x.cur.sales30 || "—")}<td>Kept as it is: no data in the file</td></tr>`
+        : `<tr><td class="ui-code">${esc(x.cur.asin)}</td><td>${esc(x.cur.brand)}</td>${wasNow(x.avgDiff ? x.cur.avg90 || "none" : null, x.avg90 || "—")}${
+          wasNow(x.salesDiff ? x.cur.sales30 || "none" : null, x.sales30 || "—")}<td>${show === "same" ? "No change"
+          : show === "back" ? "Back on Keepa: Notes follow the Status again" + (x.avgDiff || x.salesDiff ? "" : " (same numbers)")
+          : x.keptAvg ? "30d Sales only: no Buy Box average in the file" : "Replaced"}</td></tr>` };
+  },
   stock(m){
     const { out, back, ok, none, unread, other, skus, was } = m.plan, t = m.tot;
     const now = x => (x.wasOver ? "Stays in Fall Off" : "To Fall Off, More Stocks") + (x.r.unread ? " (row " + fmt(x.r.unread) + " could not be used; the rest is more already)" : "");
@@ -4608,7 +4679,7 @@ async function save(){
     return toast("Stock saved: " + some(more, "ASIN") + " in Fall Off for More Stocks" + (back ? ", " + fmt(back) + " back to All" : ""));
   }
   if(!news){
-    const said = (m.kind === "cost" ? "Unit Cost" : "Profit, ROI and Break Even") + " saved: " + some(m.sum.changed || 0, "ASIN") + " changed" + (m.kind === "cost" && m.sum.same ? ", " + fmt(m.sum.same) + " the same" : "") + (m.left ? ", " + fmt(m.left) + " not saved because of another cost" : "");
+    const said = (m.kind === "cost" ? "Unit Cost" : m.kind === "kfile" ? "90Days Average and 30d Sales" : "Profit, ROI and Break Even") + " saved: " + some(m.sum.changed || 0, "ASIN") + " changed" + (m.kind !== "figures" && m.sum.same ? ", " + fmt(m.sum.same) + " the same" : "") + (m.left ? ", " + fmt(m.left) + " not saved because of another cost" : "");
     toast(said);
     await readRows(); newBrands();
     const low = m.kind === "figures" && !P.err ? sorted().get("fall").filter(x=>x.w && x.w.low).length : 0;   /* told as the list has it now */
