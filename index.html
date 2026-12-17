@@ -804,6 +804,12 @@ body:not(.pa-on) #pa-tabs, body:not(.pa-on) #pa-main{display:none}
 #pa-main .btn{border-radius:8px;padding:8px 14px;font-size:13px}
 #pa-main .btn.sm{padding:4px 10px}
 #pa-main .warnbar{display:flex;gap:12px;align-items:center;justify-content:space-between;margin:0 0 16px}
+#pa-main .pa-exp{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:0 0 16px;padding:10px 14px;background:var(--panel);
+  border:1px solid var(--rule);border-radius:8px;font-size:13px}
+#pa-main .pa-exp .ui-chips{flex:1}
+#pa-main .pa-exp .ui-chip.on em{color:#cfe9dc}
+#pa-main .ui-chip:disabled{opacity:.42;cursor:not-allowed}
+#pa-main .ui-chip:disabled:not(.on):hover{border-color:var(--rule);color:var(--ink2)}
 #pa-main .ui-tw.tall{max-height:70vh}
 #pa-main .ui-chips:empty{display:none}
 #pa-keepa .ui-card{margin-bottom:16px}
@@ -3769,6 +3775,9 @@ function planFigures(rows, have){
 /* Export, for the profit tool: no thousands comma, so that every tool reads it as a number */
 const EXPORT_HEAD = ["ASIN","Unit Cost","90Days Average"];
 const exportRows = list => list.map(({ r })=>[r.asin, bundleCost(r), costOf(r.avg90)].map((v, i)=>i && v != null ? "$" + v.toFixed(2) : v ?? ""));
+/* at most EXPORT_MAX ASINs a file (owner, 2026-12-18: "0-2000, 2001 to ..."). The parts of n ASINs: [from, to), from 0 */
+const EXPORT_MAX = 2000;
+const exportParts = n => Array.from({ length: Math.ceil(n / EXPORT_MAX) }, (_, i)=>[i * EXPORT_MAX, Math.min(n, (i + 1) * EXPORT_MAX)]);
 /* More Stocks (owner, 2026-12-17): the Stock Quantity of an ASIN in the SKU Assessment Desk, all its SKUs added up, is more
    than Recommended Sellable Qty x Bundle Size. Such an ASIN leaves All and Updating and is in Fall Off until an upload with
    less. Without an RSQ, a Bundle Size or an uploaded stock it does not apply. s: the ASIN's row of prime_stock. */
@@ -3947,7 +3956,7 @@ const some = (n, w) => fmt(n) + " " + w + (n === 1 ? "" : "s");
 const when = t => new Date(t).toLocaleString("en-US", { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" });
 const PAGE = 100, V2_FRESH = 10 * 60 * 1000;
 const P = { on:false, view:"all", rows:[], have:new Map(), stock:new Map(), pend:new Map(), undo:[], redo:[], myNotes:new Set(), held:false, noteAt:new Map(), noteTop:null, late:new Map(), broke:new Map(), ready:false, reading:false, err:"", last:null, lastUpd:null, lastStock:null, mark:"", read:null, wait:0, want:"asins",
-  v2:null, v2at:0, v2busy:false, v2err:"", q:"", sort:"", dir:1, reason:"", page:0, imp:null, ch:null, mine:new Set(),
+  v2:null, v2at:0, v2busy:false, v2err:"", q:"", sort:"", dir:1, reason:"", page:0, imp:null, ch:null, mine:new Set(), exp:null, skipExp:null,
   run:null, kBusy:false, kCh:null, from:"", due:[], again:false, asked:"" };   /* from: every Keepa answer up to here is on this page. read: the newest readRows(). wait: a file or an Export is waiting for the list */
 let rowsTurn = 0, v2Turn = 0, liveTimer = null, freshTimer = null, ptrDown = false, drawLater = false, ptrTimer = null;
 
@@ -4348,7 +4357,7 @@ const ABOUT = { all:"The Prime list, with the same columns as the Asins tab. One
 function focusKey(){
   const a = document.activeElement;
   if(!a || a === document.body || !($("pa-main").contains(a) || $("pa-tabs").contains(a))) return null;
-  const k = ["data-pn","data-ps","data-pdo","data-pp","data-pv","data-pr","data-pi"].find(k=>a.hasAttribute(k)) || (a.tagName === "A" && a.hasAttribute("href") ? "href" : "");
+  const k = ["data-pn","data-ps","data-pdo","data-pp","data-pv","data-pr","data-pi","data-pexp","data-pred"].find(k=>a.hasAttribute(k)) || (a.tagName === "A" && a.hasAttribute("href") ? "href" : "");
   return k ? { tag:a.tagName, k, v:a.getAttribute(k) } : null;
 }
 function focusBack(f){
@@ -4386,12 +4395,19 @@ function drawAll(){
       <button class="btn" data-pdo="kfile" title="${running ? "Not while Update from Keepa is running" : "keepa.com, Product Viewer, Export with ASIN, Buy Box: 90 days avg. and Bought in past month"}" ${saving || running ? "disabled" : ""}>Upload Keepa file</button>` : ""}
       ${upd && P.ready && !running && !checking() ? `<button class="btn${again ? "" : " go"}" data-pdo="keepa" title="${again ? "Keepa answered for all of these in the last 24 hours" : "What Keepa answered for in the last 24 hours is left out"}" ${due && !P.kBusy && !order && !P.reading ? "" : "disabled"}>${
         P.kBusy ? "Starting…" : "Update " + (due ? fmt(due) + " " : "") + (again ? "again " : "") + "from Keepa"}</button>` : ""}
-      ${upd && P.ready ? `<button class="btn" data-pdo="export" title="What is shown below: ASIN, Unit Cost x Bundle Size, 90Days Average" ${P.rows.length && !saving ? "" : "disabled"}>Export</button>
+      ${upd && P.ready ? `<button class="btn" data-pdo="export" title="What is shown below: ASIN, Unit Cost x Bundle Size, 90Days Average; at most ${fmt(EXPORT_MAX)} ASINs a file" ${P.rows.length && !saving ? "" : "disabled"}>Export</button>
       <button class="btn" data-pdo="figures" title="The file with Net Profit, ROI, Breakeven and Buy Cost" ${saving ? "disabled" : ""}>Import</button>` : ""}</div></div>`;
 
-  $("pa-note").innerHTML = P.err ? `<div class="warnbar"><span>The list could not be read: ${esc(P.err)}</span><button class="btn" data-pdo="refresh">Try again</button></div>`
+  /* Export of more than EXPORT_MAX: the parts, one file each. P.exp: the list as shown when Export was pressed; P.skipExp:
+     the Other cost ASINs of an Import (Export these N). Each keeps its ASINs as they were, so the parts never overlap. */
+  const bar = (x, attr, close, says) => x ? `<div class="pa-exp"><span>${says}. At most ${fmt(EXPORT_MAX)} a file: export each part.</span><div class="ui-chips">${
+      exportParts(x.asins.length).map(([a, b], i)=>`<button class="ui-chip${x.done.has(i) ? " on" : ""}" ${attr}="${i}" aria-pressed="${x.done.has(i)}" ${saving ? "disabled" : ""}>${
+      fmt(a + 1)} – ${fmt(b)}${x.done.has(i) ? "<em>exported</em>" : ""}</button>`).join("")}</div><button class="btn sm" data-pdo="${close}">Close</button></div>` : "";
+  const expBar = upd ? bar(P.exp, "data-pexp", "expclose", P.exp && some(P.exp.asins.length, "ASIN") + " as shown when Export was pressed")
+    + bar(P.skipExp, "data-pred", "redoclose", P.skipExp && "Other cost of " + esc(P.skipExp.file) + ": " + some(P.skipExp.asins.length, "ASIN")) : "";
+  $("pa-note").innerHTML = expBar + (P.err ? `<div class="warnbar"><span>The list could not be read: ${esc(P.err)}</span><button class="btn" data-pdo="refresh">Try again</button></div>`
     : P.v2err ? `<div class="warnbar"><span>Ungate Engine V2 could not be read (${esc(P.v2err)}). ${P.v2
-        ? "The buckets below are from " + esc(when(P.v2at)) + "." : "All and Updating are complete; the other tabs need V2."}</span><button class="btn" data-pdo="v2">Try again</button></div>` : "";
+        ? "The buckets below are from " + esc(when(P.v2at)) + "." : "All and Updating are complete; the other tabs need V2."}</span><button class="btn" data-pdo="v2">Try again</button></div>` : "");
   drawImport();
   drawKeepa();
 
@@ -4524,8 +4540,11 @@ function held(){
 }
 /* nothing can be saved, exported or picked while this waits for the list */
 async function waiting(work){
+  /* the pressed button is disabled meanwhile and loses the focus: it gets it back after, unless a click went elsewhere */
+  const f = focusKey(); let moved = false; const m = ()=>{ moved = true; };
+  document.addEventListener("pointerdown", m, true);
   P.wait++; draw();
-  try{ return await work(); } finally{ P.wait--; draw(); }
+  try{ return await work(); } finally{ document.removeEventListener("pointerdown", m, true); P.wait--; draw(); if(!moved) focusBack(f); }
 }
 let fileTurn = 0;
 async function takeFile(file, name = P.want){
@@ -4540,6 +4559,7 @@ async function takeFile(file, name = P.want){
   });
   if(turn !== fileTurn || held()) return;
   if(p.error) return toast(p.error);
+  if(name === "figures") P.skipExp = null;   /* the Other cost parts were the last Import's */
   P.imp = { kind:name, name:file.name + (p.tab ? " (" + p.tab + ")" : ""), rows:p.rows, bad:p.bad, missing:p.missing || [], says:p.says || "", tot:p.tot || null,
     plan:kind.plan(p.rows, P.have), show:"", id:"", queue:null, done:0, saving:false, err:"" };
   draw(); window.scrollTo(0, 0);
@@ -4690,14 +4710,29 @@ async function save(){
   await readAll();
 }
 
-/* which ASINs: as it was when the button was pressed. Their cost and price: what the database has now. */
-async function saveExport(rows){
-  const asins = rows.map(r=>r.asin);
+/* which ASINs: as it was when the button was pressed. Their cost and price: what the database has now. More than
+   EXPORT_MAX: those ASINs are kept and exported a part at a time (1 - 2,000, 2,001 - 4,000, ...), one file each.
+   slot "exp": the list shown (a new search, sort, filter or tab closes it); slot "skipExp": the Other cost ASINs of an
+   Import (Export these N), until the next Import file. (P.undo / P.redo are the Notes' Ctrl+Z / Ctrl+Y.) */
+function startExport(rows, slot){
+  if(rows.length <= EXPORT_MAX){ P[slot] = null; return saveExport(rows.map(r=>r.asin)); }
+  P[slot] = { asins:rows.map(r=>r.asin), done:new Set(), file: slot === "skipExp" && P.imp ? P.imp.name : "" };
+  draw();
+}
+async function exportPart(slot, i){
+  const x = P[slot], part = x && exportParts(x.asins.length)[i]; if(!part) return;
+  const [a, b] = part;
+  if(await saveExport(x.asins.slice(a, b), " " + (a + 1) + "-" + b, " (" + fmt(a + 1) + " – " + fmt(b) + " of " + fmt(x.asins.length) + ")")){
+    x.done.add(i); if(P[slot] === x) draw();
+  }
+}
+async function saveExport(asins, part = "", said = ""){
   const why = await waiting(()=>catchUp());
-  if(why) return toast("Not exported: " + why);
+  if(why){ toast("Not exported: " + why); return false; }
   const list = asins.map(a=>P.have.get(a)).filter(Boolean).map(r=>({ r }));
-  csv("Prime Asins - Export.csv", EXPORT_HEAD, exportRows(list));
-  toast(some(list.length, "ASIN") + " exported");
+  csv("Prime Asins - Export" + part + ".csv", EXPORT_HEAD, exportRows(list));
+  toast(some(list.length, "ASIN") + " exported" + said);
+  return true;
 }
 
 /* ---------- clicks ---------- */
@@ -4718,10 +4753,12 @@ $("app-switch").addEventListener("click", e=>{
 });
 $("pa-tabs").addEventListener("click", e=>{
   const b = e.target.closest("button[data-pv]"); if(!b) return;
+  const was = P.view + "|" + P.sort;
   P.view = b.dataset.pv; P.reason = ""; P.page = 0; if(["where","keepa","stock"].includes(P.sort) || !colsOf(P.view).some(c=>c[0] === P.sort)) P.sort = "";
+  if(was !== P.view + "|" + P.sort) P.exp = null;   /* the Export parts close when the list shown changes, not on the tab it is on */
   draw(); $("pa-table").scrollTop = 0; window.scrollTo(0, 0);
 });
-$("pa-q").addEventListener("input", e=>{ P.q = e.target.value; P.page = 0; draw(); });
+$("pa-q").addEventListener("input", e=>{ P.q = e.target.value; P.page = 0; P.exp = null; draw(); });
 $("pa-main").addEventListener("change", e=>{ const s = e.target.closest && e.target.closest("select.pa-note"); if(s) picked(s); });
 /* left a Notes list: its pick is saved and the table drawn again once the focus has landed, so that the next list or button
    is not pulled away while it is being reached */
@@ -4746,8 +4783,10 @@ $("pa-file").addEventListener("change", e=>{ const f = e.target.files[0]; if(f) 
 $("pa-main").addEventListener("click", e=>{
   const b = e.target.closest("button"); if(!b || b.disabled) return;
   const d = b.dataset;
-  if(d.ps){ if(P.sort !== d.ps){ P.sort = d.ps; P.dir = 1; } else if(P.dir > 0) P.dir = -1; else P.sort = ""; P.page = 0; return draw(); }
-  if(d.pr !== undefined){ P.reason = d.pr; P.page = 0; return draw(); }
+  if(d.pexp !== undefined) return exportPart("exp", Number(d.pexp));
+  if(d.pred !== undefined) return exportPart("skipExp", Number(d.pred));
+  if(d.ps){ P.exp = null; if(P.sort !== d.ps){ P.sort = d.ps; P.dir = 1; } else if(P.dir > 0) P.dir = -1; else P.sort = ""; P.page = 0; return draw(); }
+  if(d.pr !== undefined){ P.exp = null; P.reason = d.pr; P.page = 0; return draw(); }
   if(d.pp){ P.page += Number(d.pp); draw(); $("pa-table").scrollTop = 0; return; }
   if(d.pi){ P.imp.show = d.pi; return draw(); }
   if(d.pdo === "refresh") return readAll();
@@ -4755,8 +4794,14 @@ $("pa-main").addEventListener("click", e=>{
   if(d.pdo === "keepa") return startKeepa();
   if(d.pdo === "kstop") return stopKeepa();
   if(KIND[d.pdo]){ P.want = d.pdo; return $("pa-file").click(); }
-  if(d.pdo === "export") return saveExport(shown(sorted().get("upd")).map(x=>x.r));
-  if(d.pdo === "redo") return saveExport(P.imp.plan.skip.map(x=>x.cur));
+  if(d.pdo === "export") return startExport(shown(sorted().get("upd")).map(x=>x.r), "exp");
+  if(d.pdo === "redo") return startExport(P.imp.plan.skip.map(x=>x.cur), "skipExp");
+  if(d.pdo === "expclose" || d.pdo === "redoclose"){
+    P[d.pdo === "expclose" ? "exp" : "skipExp"] = null; draw();
+    const e = $("pa-head").querySelector('button[data-pdo="export"]');   /* the closed bar had the focus */
+    if(e && !e.disabled && (!document.activeElement || document.activeElement === document.body)) e.focus({ preventScroll:true });
+    return;
+  }
   if(d.pdo === "cancel"){ const begun = P.imp.queue; P.imp = null; draw(); if(begun) readAll(); return; }
   if(d.pdo === "save") return save();
   if(d.pdo === "csv"){
