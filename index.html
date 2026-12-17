@@ -3597,8 +3597,8 @@ const COLS = [["asin","ASIN","t"],["upc","UPC","t"],["status","Status","t"],["no
   ["pr_date","PR DATE","d"],["sales30","30d Sales","n"],["reviewed_by","Reviewed by:","t"],
   ["col_v","","n"],   /* the sheet gives this one no header: it sits between Reviewed by: and exp */
   ["exp","exp","n"]];
-/* the columns a tab shows: Updating has no exp (owner, 12/18) */
-const colsOf = view => view === "upd" ? COLS.filter(c=>c[0] !== "exp") : COLS;
+/* the columns a tab shows: Updating has no exp and no column without a header (owner, 12/18) */
+const colsOf = view => view === "upd" ? COLS.filter(c=>c[0] !== "exp" && c[0] !== "col_v") : COLS;
 const TABS = [["all","All"],["0-6","0-6 months"],["7-12","7-12 months"],["13-24","13-24 months"],["25+","25+ months"],
   ["nyc","Not Yet Checked"],["fall","Fall Off"],["upd","Updating"]];
 const TAB_NAME = Object.fromEntries(TABS);
