@@ -3597,6 +3597,8 @@ const COLS = [["asin","ASIN","t"],["upc","UPC","t"],["status","Status","t"],["no
   ["pr_date","PR DATE","d"],["sales30","30d Sales","n"],["reviewed_by","Reviewed by:","t"],
   ["col_v","","n"],   /* the sheet gives this one no header: it sits between Reviewed by: and exp */
   ["exp","exp","n"]];
+/* the columns a tab shows: Updating has no exp (owner, 12/18) */
+const colsOf = view => view === "upd" ? COLS.filter(c=>c[0] !== "exp") : COLS;
 const TABS = [["all","All"],["0-6","0-6 months"],["7-12","7-12 months"],["13-24","13-24 months"],["25+","25+ months"],
   ["nyc","Not Yet Checked"],["fall","Fall Off"],["upd","Updating"]];
 const TAB_NAME = Object.fromEntries(TABS);
@@ -4368,8 +4370,8 @@ function drawAll(){
   else $("pa-table").innerHTML = !part.length ? `<div class="ui-empty"><h3>${wait ? (P.v2err ? "Waiting for V2" : "Reading the buckets from V2…")
       : !P.rows.length ? "No ASINs yet" : list.length ? "Nothing matches" : "Nothing here right now"}</h3><p>${wait && !P.v2err ? "This takes a few seconds."
       : !P.rows.length ? "Start with the Asins tab of Ungate List 3.0: in Google Sheets open the tab, then File, Download, Comma-separated values (.csv), and import that file on the All tab." : ""}</p></div>`
-    : `<table class="ui-tbl pa-tbl"><thead><tr>${COLS.map(([k, label, kind], i)=>th(k, label, kind === "n") + (i === 0 && where ? th("where", where) : "") + (i === 0 && fall ? th("stock", "Stock Quantity", true) : "") + (i === 0 && upd ? th("keepa", "Keepa update") : "")).join("")}</tr></thead>
-      <tbody>${part.map(({ r, w })=>`<tr>${COLS.map((c, i)=>cell(r, c) + (i === 0 && where ? `<td>${pill(w)}</td>` : "") + (i === 0 && fall ? stockCell(r) : "") + (i === 0 && upd ? `<td>${keepaCell(r)}</td>` : "")).join("")}</tr>`).join("")}</tbody></table>`;
+    : `<table class="ui-tbl pa-tbl"><thead><tr>${colsOf(P.view).map(([k, label, kind], i)=>th(k, label, kind === "n") + (i === 0 && where ? th("where", where) : "") + (i === 0 && fall ? th("stock", "Stock Quantity", true) : "") + (i === 0 && upd ? th("keepa", "Keepa update") : "")).join("")}</tr></thead>
+      <tbody>${part.map(({ r, w })=>`<tr>${colsOf(P.view).map((c, i)=>cell(r, c) + (i === 0 && where ? `<td>${pill(w)}</td>` : "") + (i === 0 && fall ? stockCell(r) : "") + (i === 0 && upd ? `<td>${keepaCell(r)}</td>` : "")).join("")}</tr>`).join("")}</tbody></table>`;
   const lu = P.lastUpd, k = P.run, ls = P.lastStock;
   $("pa-foot").textContent = upd ? [!lu ? "" : (lu.kind === "cost" ? "Last Unit Cost upload " : "Last Import ") + when(lu.at) + " by " + lu.by_email + ": " + some(lu.replaced, "ASIN") + " changed.",
     !ls ? "" : "Last Stock upload " + when(ls.at) + " by " + ls.by_email + ": " + some(tabs.get("fall").filter(x=>x.w.more).length, "ASIN") + " in Fall Off for More Stocks now.",
@@ -4645,7 +4647,7 @@ $("app-switch").addEventListener("click", e=>{
 });
 $("pa-tabs").addEventListener("click", e=>{
   const b = e.target.closest("button[data-pv]"); if(!b) return;
-  P.view = b.dataset.pv; P.reason = ""; P.page = 0; if(["where","keepa","stock"].includes(P.sort)) P.sort = "";
+  P.view = b.dataset.pv; P.reason = ""; P.page = 0; if(["where","keepa","stock"].includes(P.sort) || !colsOf(P.view).some(c=>c[0] === P.sort)) P.sort = "";
   draw(); $("pa-table").scrollTop = 0; window.scrollTo(0, 0);
 });
 $("pa-q").addEventListener("input", e=>{ P.q = e.target.value; P.page = 0; draw(); });
