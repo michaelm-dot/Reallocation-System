@@ -824,6 +824,18 @@ table.pa-tbl a{color:var(--amazon);text-decoration:none}
 table.pa-tbl a:hover{text-decoration:underline}
 table.pa-chk td:last-child{max-width:none}
 table.pa-tbl .was{color:var(--ink3);text-decoration:line-through;margin-right:6px}
+/* Notes: the sheet's chip colours */
+#pa-main .c-red{background:#b10202;color:#fff}
+#pa-main .c-yel{background:#ffe5a0;color:#473821}
+#pa-main .c-sal{background:#ffcfc9;color:#b10202}
+#pa-main .c-grn{background:#11734b;color:#fff}
+.pa-nc{display:inline-block;padding:2px 9px;border-radius:10px;font:500 12px var(--sans);white-space:nowrap;background:#eef1ef;color:var(--ink)}
+select.pa-note{font:500 12px var(--sans);border:1px solid var(--rule2);border-radius:10px;padding:2px 4px;max-width:180px;background:#fff;color:var(--ink);cursor:pointer}
+select.pa-note[class*="c-"]{border-color:transparent}
+select.pa-note option{background:#fff;color:#1f2a24}
+select.pa-note[aria-busy="true"]{opacity:.75}
+select.pa-note:focus-visible{outline:2px solid var(--walmart);outline-offset:1px}
+table.pa-tbl td.pa-ntd{padding-top:5px;padding-bottom:5px}
 </style>
 
 <div id="pa-main" role="main">
@@ -3829,12 +3841,36 @@ function placeOf(row, v2){
   return { t:"nyc", r: !b ? "Not read from V2 yet" : s === "new" ? "Not in V2 yet"
     : s === "nodate" ? "Ungated, but the client has no activation date" : "Still being checked" };
 }
-/* placeOf, with More Stocks: too much stock is Fall Off whatever V2 says, and a Fall Off reason from V2 is still told first.
-   more: the numbers, for the page to show. */
+/* ROI below -15% (owner, 2026-12-17): an ROI % below -15 is Fall Off by itself, out of All and Updating, for as long as its
+   ROI % says so (the same line as the database's: there Recommended Sellable Qty is left empty below it). */
+const ROI_LOW = "ROI below -15%";
+const lowRoi = r => { const n = numOf(r.roi); return n != null && n < -15; };
+/* placeOf, with what takes an ASIN out of All by itself: More Stocks and ROI below -15%. That is Fall Off whatever V2 says, and
+   a Fall Off reason from V2 is still told first. more: the stock numbers, for the page to show. low: the ROI is below -15%. */
 function whereOf(row, v2, s){
-  const w = placeOf(row, v2);
-  if(!overStock(row, s)) return w;
-  return { t:"fall", r: w && w.t === "fall" ? w.r : "More Stocks", more:{ stock:s.stock, lim:stockLimit(row) } };
+  const w = placeOf(row, v2), more = overStock(row, s), low = lowRoi(row);
+  if(!more && !low) return w;
+  const o = { t:"fall", r: w && w.t === "fall" ? w.r : more ? "More Stocks" : ROI_LOW };
+  if(more) o.more = { stock:s.stock, lim:stockLimit(row) };
+  if(low) o.low = true;
+  return o;
+}
+const outOfAll = w => !!(w && (w.more || w.low));
+/* every reason of an ASIN, the one that is told first first */
+const reasonsOf = w => !w || !w.r ? [] : [w.r, ...(w.more && w.r !== "More Stocks" ? ["More Stocks"] : []), ...(w.low && w.r !== ROI_LOW ? [ROI_LOW] : [])];
+/* Notes (owner, 2026-12-17): the 26 choices of the Asins tab, in its order, with the colour of its chip. The database takes
+   these only (prime_note_ok). red: dark red, yel: light yellow, sal: light salmon, grn: dark green. */
+const NOTES = [["Low Profit","red"],["30 Day Ordering","yel"],["< 2 FBA","red"],["BB %","yel"],["Meltable","yel"],["Supressed BB","sal"],
+  ["Too Many Sellers","sal"],["Restricted","red"],["Negative ROI","red"],["No 30d Sales","red"],["TP Code","red"],["Hazmat","red"],
+  ["Good to Order","grn"],["0 FBA","red"],["No BSR","red"],["Mismatch","red"],["Not found in Kehe","red"],["High BSR","red"],
+  ["Private seller","red"],["Asin not Found","red"],["Whole foods/Fresh","red"],["Sec 3","red"],["Not Available","red"],["CND","red"],
+  ["Not Found","red"],["Duplicate","red"]];
+const NOTE_COLOR = new Map(NOTES);
+/* Ctrl+Z undoes, Ctrl+Y and Ctrl+Shift+Z do it again (Cmd on a Mac): "undo", "redo" or "" */
+function undoKey(e){
+  if(!(e.ctrlKey || e.metaKey) || e.altKey) return "";
+  const k = String(e.key || "").toLowerCase();
+  return k === "z" ? (e.shiftKey ? "redo" : "undo") : k === "y" && !e.shiftKey ? "redo" : "";
 }
 /* Who goes to Keepa, and in what order: all that is shown, less what Keepa answered for in the last 24 hours (unless
    nothing else is shown). Every ASIN costs tokens and a long list takes hours, so Fall Off goes last and the ones
@@ -3862,10 +3898,10 @@ const fmt = n => Number(n).toLocaleString("en-US");
 const some = (n, w) => fmt(n) + " " + w + (n === 1 ? "" : "s");
 const when = t => new Date(t).toLocaleString("en-US", { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" });
 const PAGE = 100, V2_FRESH = 10 * 60 * 1000;
-const P = { on:false, view:"all", rows:[], have:new Map(), stock:new Map(), ready:false, reading:false, err:"", last:null, lastUpd:null, lastStock:null, mark:"", read:null, wait:0, want:"asins",
+const P = { on:false, view:"all", rows:[], have:new Map(), stock:new Map(), pend:new Map(), undo:[], redo:[], myNotes:new Set(), held:false, noteAt:new Map(), noteTop:null, late:new Map(), broke:new Map(), ready:false, reading:false, err:"", last:null, lastUpd:null, lastStock:null, mark:"", read:null, wait:0, want:"asins",
   v2:null, v2at:0, v2busy:false, v2err:"", q:"", sort:"", dir:1, reason:"", page:0, imp:null, ch:null, mine:new Set(),
   run:null, kBusy:false, kCh:null, from:"", due:[], again:false, asked:"" };   /* from: every Keepa answer up to here is on this page. read: the newest readRows(). wait: a file or an Export is waiting for the list */
-let rowsTurn = 0, v2Turn = 0, liveTimer = null, freshTimer = null;
+let rowsTurn = 0, v2Turn = 0, liveTimer = null, freshTimer = null, ptrDown = false, drawLater = false, ptrTimer = null;
 
 /* ---------- reading ---------- */
 const readRows = ()=>P.read = readList();
@@ -3873,7 +3909,7 @@ const readRows = ()=>P.read = readList();
 const lastLines = ()=>sb.from("prime_imports").select("id,added,replaced,kept").order("at", { ascending:false }).order("id").limit(20);
 const markOf = l => (l || []).map(x=>[x.id, x.added, x.replaced, x.kept].join()).join("|");
 async function readList(){
-  const turn = ++rowsTurn, size = 1000; let mark = "";
+  const turn = ++rowsTurn, size = 1000, seq0 = noteSeq; let mark = "";
   P.reading = true; P.err = ""; draw();
   try{
     const part = (from, o) => sb.from("prime_asins").select("*", o).order("pos").order("asin").range(from, from + size - 1);
@@ -3881,7 +3917,9 @@ async function readList(){
     const spart = (from, o) => sb.from("prime_stock").select("asin,stock,skus,at", o).order("asin").range(from, from + size - 1);
     const log = kinds => sb.from("prime_imports").select("*").in("kind", kinds).order("at", { ascending:false }).limit(1);
     /* the log first: an upload that lands after this makes it look old again, and catchUp() comes back for it */
-    const [lines, news, upd, stk] = await Promise.all([lastLines(), log(["asins"]), log(["cost","figures"]), log(["stock"])]);
+    /* and the newest note line: what comes after it, syncNotes() reads */
+    const noteLast = sb.from("prime_note_log").select("id").order("id", { ascending:false }).limit(1);
+    const [lines, news, upd, stk, nl] = await Promise.all([lastLines(), log(["asins"]), log(["cost","figures"]), log(["stock"]), noteLast]);
     if(lines.error) throw lines.error;
     /* a Keepa save can land between the pages below: what is newer than this is read again at the end */
     const top = await sb.from("prime_asins").select("keepa_at").not("keepa_at", "is", null).order("keepa_at", { ascending:false }).limit(1);
@@ -3895,7 +3933,10 @@ async function readList(){
     const [got, sgot] = await Promise.all([Promise.all(more), Promise.all(smore)]).then(([m, s])=>[[first, ...m], [sfirst, ...s]]);
     const err = [...got, ...sgot].find(g=>g.error); if(err) throw err.error;
     if(turn !== rowsTurn) return;
+    const mine = notesSince(seq0);
     P.have = new Map(got.flatMap(g=>g.data).map(r=>[r.asin, r]));
+    mine.forEach((v, a)=>{ const r = P.have.get(a); if(r) r.notes = v; });
+    if(!nl.error) P.noteTop = ((nl.data || [])[0] || {}).id || 0;
     P.rows = [...P.have.values()];
     P.stock = new Map(sgot.flatMap(g=>g.data).map(s=>[s.asin, s]));
     P.last = (news.data || [])[0] || null; P.lastUpd = (upd.data || [])[0] || null; P.lastStock = (stk.data || [])[0] || null;
@@ -3921,7 +3962,7 @@ async function catching(rounds, end){
       const { data, error } = await lastLines();
       if(error) return off;
       if(P.reading) continue;
-      if(markOf(data) === P.mark) return "";
+      if(markOf(data) === P.mark){ await syncNotes(); return ""; }
       n++; await readRows(); newBrands();
       if(P.err) return off;
     }
@@ -3963,6 +4004,8 @@ function listen(){
   }).subscribe();
   /* on its own line, so that trouble with one never silences the other */
   P.kCh = sb.channel("prime-keepa-live").on("postgres_changes", { event:"*", schema:"public", table:"prime_keepa_runs" }, p=>{ if(p.new && p.new.id) gotRun(p.new); }).subscribe();
+  /* a note a teammate picked */
+  P.nCh = sb.channel("prime-notes-live").on("postgres_changes", { event:"INSERT", schema:"public", table:"prime_note_log" }, p=>gotNote(p.new)).subscribe();
   /* and looked up as well: a sleeping laptop or a dropped line misses what happened meanwhile */
   const look = ()=>{ if(P.on && me && P.ready && !document.hidden){ readRun(); if(!P.reading && !P.wait && !(P.imp && P.imp.saving)) catchUp(1); } };
   setInterval(look, 30000); document.addEventListener("visibilitychange", look);
@@ -3994,7 +4037,7 @@ function gotRun(run){
 /* only the rows Keepa filled since the last look. false: no answer. null: a full read came in between */
 async function readFresh(){
   if(P.reading) return null;                  /* the full read ends with one of these */
-  const turn = rowsTurn, size = 1000, since = P.from, got = [];
+  const turn = rowsTurn, size = 1000, since = P.from, got = [], seq0 = noteSeq;
   try{
     /* one save gives all its rows the same time, so the pages are cut by position, not by that time */
     for(let f = 0; ; f += size){
@@ -4015,7 +4058,8 @@ async function readFresh(){
   if(!got.length) return true;
   const last = got[got.length - 1].keepa_at;
   if(last > P.from) P.from = last;
-  got.forEach(r=>P.have.set(r.asin, r));
+  const mine = notesSince(seq0);
+  got.forEach(r=>{ if(mine.has(r.asin)) r.notes = mine.get(r.asin); P.have.set(r.asin, r); });
   P.rows = [...P.have.values()];
   replan(); draw(); newBrands();
   return true;
@@ -4040,6 +4084,7 @@ async function stopKeepa(){
   await readRun(); draw();
 }
 function drawKeepa(){
+  if(ptrDown){ drawLater = true; return; }   /* its Stop button is not pulled away under the mouse */
   const el = $("pa-keepa"), run = P.run;
   if(P.view !== "upd" || !P.ready || !run || (run.status !== "running" && run.status !== "failed")){ el.innerHTML = ""; return; }
   if(run.status === "failed"){
@@ -4055,20 +4100,20 @@ function drawKeepa(){
 }
 
 /* ---------- what is on screen ---------- */
-const whole = () => P.view === "all" || P.view === "upd";          /* the two tabs with the whole list, less More Stocks */
+const whole = () => P.view === "all" || P.view === "upd";          /* the two tabs with the whole list, less More Stocks and ROI below -15% */
 const checking = () => !!P.imp && KIND[P.imp.kind].view === P.view;   /* a file is being checked on this tab */
 function sorted(){
   const tabs = new Map(TABS.map(([k])=>[k, []]));
   P.rows.forEach(r=>{
     const w = whereOf(r, P.v2, P.stock.get(r.asin)), x = { r, w };
-    if(!(w && w.more)){ tabs.get("all").push(x); tabs.get("upd").push(x); }   /* Updating is the same list as All */
+    if(!outOfAll(w)){ tabs.get("all").push(x); tabs.get("upd").push(x); }   /* Updating is the same list as All */
     if(w) tabs.get(w.t).push(x);
   });
   return tabs;
 }
 function shown(list){
   const q = P.q.trim().toLowerCase();
-  let out = P.reason ? list.filter(x=>x.w && (x.w.r === P.reason || (P.reason === "More Stocks" && x.w.more))) : list;   /* also Restricted with More Stocks */
+  let out = P.reason ? list.filter(x=>reasonsOf(x.w).includes(P.reason)) : list;   /* also Restricted with More Stocks */
   if(q) out = out.filter(({ r })=>[r.asin, r.upc, r.brand, r.distributor, r.notes, r.status].some(v=>v.toLowerCase().includes(q)));
   if(P.sort){
     const kind = (COLS.find(c=>c[0] === P.sort) || [])[2];
@@ -4081,16 +4126,164 @@ function shown(list){
   return out;
 }
 const moreText = m => "Stock Quantity " + fmt(m.stock) + " in the SKU Assessment Desk, more than Recommended Sellable Qty x Bundle Size = " + fmt(m.lim);
+const lowText = "ROI % below -15%: out of All until an Import brings a better one";
+const tipOf = (w, r) => r === "More Stocks" && w.more ? moreText(w.more) : r === ROI_LOW ? lowText : "";
 const pill = w => !w ? `<span class="ui-dim">${P.v2err ? "—" : "…"}</span>`
-  : w.t === "fall" ? `<span class="ui-pill bad"${w.more && w.r === "More Stocks" ? ` title="${esc(moreText(w.more))}"` : ""}>${P.view === "fall" ? "" : "Fall Off · "}${esc(w.r)}</span>${
-    w.more && w.r !== "More Stocks" ? ` <span class="ui-pill thin" title="${esc(moreText(w.more))}">More Stocks</span>` : ""}`
+  : w.t === "fall" ? reasonsOf(w).map((r, i)=>`<span class="ui-pill ${i ? "thin" : "bad"}"${tipOf(w, r) ? ` title="${esc(tipOf(w, r))}"` : ""}>${!i && P.view !== "fall" ? "Fall Off · " : ""}${esc(r)}</span>`).join(" ")
   : w.t === "nyc" ? `<span class="ui-pill thin" title="${esc(w.r)}">${P.view === "nyc" ? esc(w.r) : "Not Yet Checked"}</span>`
   : `<span class="ui-pill good">${TAB_NAME[w.t]}</span>`;
 function cell(r, [k, , kind]){
   const v = r[k] || "";
+  if(k === "notes") return `<td class="pa-ntd"${v.length > 24 ? ` title="${esc(v)}"` : ""}>${P.view === "upd" ? noteSel(r) : noteChip(v)}</td>`;
   if(kind === "l" && /^https?:\/\//i.test(v))
     return `<td><a href="${esc(v)}" target="_blank" rel="noopener">${esc(v.replace(/^https?:\/\/(www\.)?/i, ""))}</a></td>`;
   return `<td class="${kind === "n" ? "num" : k === "asin" || k === "upc" ? "ui-code" : ""}"${v.length > 24 ? ` title="${esc(v)}"` : ""}>${esc(v)}</td>`;
+}
+/* ---------- Notes ---------- */
+/* On the Updating tab Notes is a list to pick from, coloured like the sheet's chips; the other tabs show the chip. A note that
+   is not one of the choices (from an old sheet) is shown as it is, and cannot be picked again. */
+const noteCls = v => NOTE_COLOR.has(v) ? " c-" + NOTE_COLOR.get(v) : "";
+const noteChip = v => v ? `<span class="pa-nc${noteCls(v)}">${esc(v)}</span>` : "";
+function noteSel(r){
+  const v = r.notes || "", odd = v && !NOTE_COLOR.has(v);
+  return `<select class="pa-note${noteCls(v)}" data-pn="${esc(r.asin)}" aria-label="Notes of ${esc(r.asin)}"${P.pend.has(r.asin) ? ' aria-busy="true"' : ""}>${
+    odd ? `<option value="${esc(v)}" selected disabled>${esc(v)}</option>` : ""}<option value=""${v ? "" : " selected"}>—</option>${
+    NOTES.map(([t, c])=>`<option value="${esc(t)}" class="c-${c}"${t === v ? " selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
+}
+/* prime_set_note saves one note at a time, with the note this page showed: a teammate's change in between is not overwritten.
+   The saves go one after the other. A pick waits a moment (the arrow keys go through the list) and is saved when the list is
+   left. P.undo / P.redo: this page's changes, { asin, before, after }, for Ctrl+Z and Ctrl+Y.
+   P.noteAt: when (noteSeq) this page last put a note on an ASIN, so that a read of the list that started before keeps it.
+   P.noteTop: the newest prime_note_log line the list here has in it; syncNotes() reads the ones after it.
+   P.late: a teammate's line for an ASIN whose save from this page is still on its way, told when that is back.
+   P.broke: an ASIN whose change got no answer: the changes after it on that ASIN are not sent (they count on it), and when
+   the last one is back the note the database had comes back. */
+const NOTE_WAIT = 400;
+let noteQ = Promise.resolve(), noteWait = null, noteSeq = 0, undoN = 0;
+const stampNote = asin => P.noteAt.set(asin, ++noteSeq);
+const quoted = v => "\u201c" + v + "\u201d";
+const noteEl = asin => [...document.querySelectorAll("#pa-table select.pa-note")].find(s=>s.dataset.pn === asin) || null;
+/* the list of one ASIN shows what P.have has (not the one somebody is going through) */
+function paintEl(asin){
+  const r = P.have.get(asin), el = noteEl(asin);
+  if(!el || !r || (noteWait && noteWait.asin === asin)) return;
+  if(r.notes && ![...el.options].some(o=>o.value === r.notes)) el.insertAdjacentHTML("afterbegin", `<option value="${esc(r.notes)}" disabled>${esc(r.notes)}</option>`);
+  el.value = r.notes || ""; el.className = "pa-note" + noteCls(r.notes || "");
+  if(P.pend.has(asin)) el.setAttribute("aria-busy", "true"); else el.removeAttribute("aria-busy");
+}
+function paintNote(asin){ paintEl(asin); draw(); }
+/* the notes this page put on after a read started (seq0), or is still saving: the read does not take them back */
+function notesSince(seq0){
+  const m = new Map();
+  P.noteAt.forEach((at, a)=>{ if(at > seq0 || P.pend.has(a)){ const r = P.have.get(a); if(r) m.set(a, r.notes); } });
+  return m;
+}
+function picked(el){
+  const asin = el.dataset.pn, r = P.have.get(asin);
+  if(!r) return;
+  if(noteWait && noteWait.asin !== asin) flushNote();
+  if(!noteWait) noteWait = { asin, was:r.notes || "" };
+  noteWait.to = el.value; el.className = "pa-note" + noteCls(el.value);
+  clearTimeout(noteWait.timer); noteWait.timer = setTimeout(flushNote, NOTE_WAIT);
+}
+function flushNote(){
+  const n = noteWait; if(!n) return;
+  noteWait = null; clearTimeout(n.timer);
+  if(n.to === n.was) return;                        /* went through the list and back */
+  const x = { asin:n.asin, before:n.was, after:n.to, n:++undoN };
+  P.undo.push(x); if(P.undo.length > 200) P.undo.shift();
+  P.redo = [];
+  setNote(x, "pick");
+}
+/* how: pick, undo or redo. The note shows at once; when the save does not go through, what the database has comes back. */
+function setNote(x, how){
+  const r = P.have.get(x.asin), to = how === "undo" ? x.before : x.after, was = how === "undo" ? x.after : x.before;
+  if(r) r.notes = to;
+  P.pend.set(x.asin, (P.pend.get(x.asin) || 0) + 1);
+  stampNote(x.asin); paintNote(x.asin);
+  return noteQ = noteQ.then(()=>sendNote(x, how, to, was));
+}
+/* an undo or redo that got no answer goes back on its stack where it was (n: the order of the changes) */
+function putBack(stack, x, up){ let i = stack.length; while(i > 0 && (up ? stack[i - 1].n > x.n : stack[i - 1].n < x.n)) i--; stack.splice(i, 0, x); }
+async function sendNote(x, how, to, was){
+  const broke = P.broke.get(x.asin);
+  let res;
+  if(broke) res = { error:{ message:broke.err } };
+  else { try{ res = await sb.rpc("prime_set_note", { p_asin:x.asin, p_note:to, p_was:was }); } catch(e){ res = { error:e }; } }
+  const left = (P.pend.get(x.asin) || 1) - 1, d = res.data, r = P.have.get(x.asin);
+  const saved = !res.error && !!d && d.saved === true, conflict = !res.error && !!d && d.saved === false;
+  if(!saved && !conflict && !broke) P.broke.set(x.asin, { was, err:(res.error && res.error.message) || String(res.error || "no answer") });
+  if(left) P.pend.set(x.asin, left); else P.pend.delete(x.asin);
+  const late = left ? null : P.late.get(x.asin) || null, gone = left ? null : P.broke.get(x.asin) || null;
+  if(!left){ P.late.delete(x.asin); P.broke.delete(x.asin); }
+  if(saved){
+    if(d.id) P.myNotes.add(d.id);
+    if(r && !left){ r.notes = late && late.id > (d.id || 0) ? late.new_notes : d.notes ?? to; stampNote(x.asin); }
+    return paintNote(x.asin);
+  }
+  /* it did not happen. Refused because somebody changed it: nothing to undo or redo. No answer: Ctrl+Z / Ctrl+Y try it again. */
+  const from = how === "undo" ? P.redo : P.undo, i = from.lastIndexOf(x);
+  if(i >= 0){ from.splice(i, 1); if(!conflict && how !== "pick") putBack(how === "undo" ? P.undo : P.redo, x, how === "undo"); }
+  if(r && !left){ r.notes = conflict ? d.notes ?? "" : late ? late.new_notes : gone ? gone.was : was; stampNote(x.asin); }
+  const what = how === "pick" ? "Note not saved" : how === "undo" ? "Not undone" : "Not redone";
+  toast(conflict ? what + ": somebody changed the note of " + x.asin + " to " + (d.notes ? quoted(d.notes) : "nothing") + " meanwhile"
+    : what + " for " + x.asin + ": " + (res.error && res.error.message || res.error || "no answer") + ". " + (how === "pick" ? "Pick it again." : "Press Ctrl+" + (how === "undo" ? "Z" : "Y") + " to try again."));
+  paintNote(x.asin);
+}
+/* Ctrl+Z / Ctrl+Y on the Updating tab: not while typing in a box, which has its own. Back to a note that follows the Status:
+   the one its Status gives now, as the next Import would (prime_status). */
+const STATUS_NOTE = { Profitable:"Good to Order", "Low Profit":"Low Profit", "Not Profitable":"Negative ROI" };
+const GONE = ["Not on Keepa", "No data on Keepa"];
+function undoRedo(how){
+  flushNote();
+  const x = (how === "undo" ? P.undo : P.redo).pop(), done = how === "undo" ? "Undo" : "Redo";
+  if(!x) return toast(how === "undo" ? "Nothing to undo" : "Nothing to redo");
+  const r = P.have.get(x.asin), now = how === "undo" ? x.after : x.before;
+  let to = how === "undo" ? x.before : x.after, follows = false;
+  if(!r) return toast("Not " + (how === "undo" ? "undone" : "redone") + ": " + x.asin + " is not in the list any more");
+  if((r.notes || "") !== now) return toast("Not " + (how === "undo" ? "undone" : "redone") + ": the note of " + x.asin + " is " + (r.notes ? quoted(r.notes) : "empty") + " now, changed after yours");
+  if(Object.values(STATUS_NOTE).includes(to)){
+    const fit = GONE.includes(r.keepa_note || "") ? "Not Available" : STATUS_NOTE[r.status] || "";
+    if(fit && fit !== to){ to = fit; follows = true; if(how === "undo") x.before = fit; else x.after = fit; }
+  }
+  (how === "undo" ? P.redo : P.undo).push(x);
+  setNote(x, how);
+  toast(done + ": Notes of " + x.asin + " " + (to ? quoted(to) : "empty") + (follows ? ", as its Status says now" : " again"));
+}
+/* a note a teammate picked: shown, or kept until this page's own save for that ASIN is back */
+function gotNote(n){
+  if(!n || !n.asin || P.myNotes.has(n.id)) return;
+  if(P.pend.has(n.asin)){ const l = P.late.get(n.asin); if(!l || n.id > l.id) P.late.set(n.asin, n); return; }
+  const r = P.have.get(n.asin);
+  if(!r || r.notes === n.new_notes) return;
+  r.notes = n.new_notes; stampNote(n.asin); paintNote(n.asin);
+}
+/* the note changes this page did not hear of (a sleeping laptop, a dropped line): the lines after P.noteTop, then the notes of
+   those ASINs as they are now (an Import may have changed one after its line). false: no answer. */
+async function syncNotes(){
+  let changed = false;
+  try{
+    while(P.noteTop != null){
+      const top = P.noteTop, seq0 = noteSeq;
+      const { data, error } = await sb.from("prime_note_log").select("id,asin").gt("id", top).order("id").limit(500);
+      if(error) return false;
+      if(!data.length) break;
+      const asins = [...new Set(data.map(l=>l.asin))];
+      for(let i = 0; i < asins.length; i += 100){
+        const got = await sb.from("prime_asins").select("asin,notes").in("asin", asins.slice(i, i + 100));
+        if(got.error) return false;
+        got.data.forEach(x=>{
+          const r = P.have.get(x.asin);
+          if(!r || P.pend.has(x.asin) || (P.noteAt.get(x.asin) || 0) > seq0 || r.notes === x.notes) return;
+          r.notes = x.notes; stampNote(x.asin); paintEl(x.asin); changed = true;
+        });
+      }
+      if(P.noteTop === top) P.noteTop = data[data.length - 1].id;   /* else a read of the whole list set it meanwhile */
+      if(data.length < 500) break;
+    }
+  } catch(e){ return false; }
+  finally { if(changed) draw(); }
+  return true;
 }
 const keepaCell = r => (r.keepa_at ? esc(when(r.keepa_at)) : `<span class="ui-dim">Not yet</span>`) + (r.keepa_note ? ` <span class="ui-pill thin" title="${esc(r.keepa_note)}: the old value stays">${esc(r.keepa_note)}</span>` : "");
 /* the ASIN's Stock Quantity from the last Upload Stock, on the Fall Off tab */
@@ -4099,12 +4292,29 @@ function stockCell(r){
   if(!s) return `<td class="num"><span class="ui-dim">—</span></td>`;
   return `<td class="num" title="${esc(fmt(s.skus) + " SKU" + (s.skus === 1 ? "" : "s") + " in the SKU Assessment Desk, uploaded " + when(s.at) + (lim == null ? "" : ". Recommended Sellable Qty x Bundle Size = " + fmt(lim)))}">${fmt(s.stock)}</td>`;
 }
-const ABOUT = { all:"The Prime list, with the same columns as the Asins tab. One row per ASIN: the lowest Unit Cost stays, and one uploaded in Updating is not undone by an older sheet. An ASIN with More Stocks is in Fall Off instead.",
+const ABOUT = { all:"The Prime list, with the same columns as the Asins tab. One row per ASIN: the lowest Unit Cost stays, and one uploaded in Updating is not undone by an older sheet. An ASIN with More Stocks or an ROI below -15% is in Fall Off instead.",
   nyc:"Brands with no bucket yet in Ungate Engine V2. They still have to be checked.",
-  fall:"A problem Listing Status in V2, Restricted, no Ungated client in any bucket, or More Stocks: more Stock Quantity in the SKU Assessment Desk than Recommended Sellable Qty x Bundle Size. More Stocks go back to All when an Upload Stock has less; until then Keepa and Export leave them out.",
-  upd:"The same list as All. Upload the new Unit Costs, update 90Days Average and 30d Sales from Keepa, export, then import the file with the new profits. Upload Stock brings the Stock Quantity from the SKU Assessment Desk." };
+  fall:"A problem Listing Status in V2, Restricted, no Ungated client in any bucket, More Stocks (more Stock Quantity in the SKU Assessment Desk than Recommended Sellable Qty x Bundle Size) or an ROI % below -15%. More Stocks go back to All when an Upload Stock has less, ROI below -15% when an Import brings a better ROI; until then Keepa and Export leave them out.",
+  upd:"The same list as All. Upload the new Unit Costs, update 90Days Average and 30d Sales from Keepa, export, then import the file with the new profits. Upload Stock brings the Stock Quantity from the SKU Assessment Desk. Pick a note in Notes: Ctrl+Z undoes your last change, Ctrl+Y does it again." };
+/* the control that has the focus is drawn again: its new copy gets the focus back, so a keyboard user keeps the place */
+function focusKey(){
+  const a = document.activeElement;
+  if(!a || a === document.body || !($("pa-main").contains(a) || $("pa-tabs").contains(a))) return null;
+  const k = ["data-pn","data-ps","data-pdo","data-pp","data-pv","data-pr","data-pi"].find(k=>a.hasAttribute(k)) || (a.tagName === "A" && a.hasAttribute("href") ? "href" : "");
+  return k ? { tag:a.tagName, k, v:a.getAttribute(k) } : null;
+}
+function focusBack(f){
+  if(!f || (document.activeElement && document.activeElement !== document.body)) return;
+  const el = [...document.querySelectorAll(f.tag)].find(n=>n.getAttribute(f.k) === f.v && ($("pa-main").contains(n) || $("pa-tabs").contains(n)));
+  if(el) el.focus({ preventScroll:true });
+}
 function draw(){
   if(!P.on) return;
+  if(ptrDown){ drawLater = true; return; }   /* a click is not pulled away under the mouse */
+  const f = focusKey();
+  try{ drawAll(); } finally { focusBack(f); }
+}
+function drawAll(){
   const tabs = sorted(), list = tabs.get(P.view), brands = new Set(list.map(x=>brandKey(x.r.brand))).size;
   const upd = P.view === "upd", running = !!(P.run && P.run.status === "running");
   P.due = upd && P.ready && !running ? keepaQueue(shown(list), Date.now()) : [];
@@ -4141,18 +4351,21 @@ function draw(){
   if(card.hidden) return;
   const reasons = new Map();
   const count = r => reasons.set(r, (reasons.get(r) || 0) + 1);
-  if(split) list.forEach(x=>{ if(x.w.r) count(x.w.r); if(x.w.more && x.w.r !== "More Stocks") count("More Stocks"); });
+  if(split) list.forEach(x=>reasonsOf(x.w).forEach(count));
   if(P.reason && !reasons.has(P.reason)) P.reason = "";
   $("pa-chips").innerHTML = reasons.size < 2 ? "" : [["", list.length], ...[...reasons].sort((a, b)=>b[1] - a[1])].map(([r, n])=>
     `<button class="ui-chip${r === P.reason ? " on" : ""}" data-pr="${esc(r)}" aria-pressed="${r === P.reason}">${esc(r) || "All"}<em>${fmt(n)}</em></button>`).join("");
   const out = shown(list), pages = Math.max(1, Math.ceil(out.length / PAGE));
   P.page = Math.min(P.page, pages - 1);
   const from = P.page * PAGE, part = out.slice(from, from + PAGE);
-  $("pa-meta").textContent = wait ? (P.view === "fall" && list.length ? "Only More Stocks until the buckets are read from V2" : "") : (out.length === list.length ? "" : fmt(out.length) + " of ") + some(list.length, "ASIN") + " · " + some(brands, "brand");
+  $("pa-meta").textContent = wait ? (P.view === "fall" && list.length ? "Only More Stocks and ROI below -15% until the buckets are read from V2" : "") : (out.length === list.length ? "" : fmt(out.length) + " of ") + some(list.length, "ASIN") + " · " + some(brands, "brand");
   const where = P.view === "all" ? "Bucket" : P.view === "nyc" || P.view === "fall" ? "Reason" : "", fall = P.view === "fall";
   const th = (k, label, num) => `<th${num ? ' class="num"' : ""}${P.sort === k ? ` aria-sort="${P.dir > 0 ? "ascending" : "descending"}"` : ""}>${
     label ? `<button data-ps="${k}">${esc(label)}</button>` : ""}</th>`;
-  $("pa-table").innerHTML = !part.length ? `<div class="ui-empty"><h3>${wait ? (P.v2err ? "Waiting for V2" : "Reading the buckets from V2…")
+  /* a Notes list that is open or in use is not pulled away: the table is drawn again when it is left */
+  const inUse = document.activeElement;
+  if(inUse && inUse.matches && inUse.matches("#pa-table select.pa-note") && upd && part.length){ P.held = true; }
+  else $("pa-table").innerHTML = !part.length ? `<div class="ui-empty"><h3>${wait ? (P.v2err ? "Waiting for V2" : "Reading the buckets from V2…")
       : !P.rows.length ? "No ASINs yet" : list.length ? "Nothing matches" : "Nothing here right now"}</h3><p>${wait && !P.v2err ? "This takes a few seconds."
       : !P.rows.length ? "Start with the Asins tab of Ungate List 3.0: in Google Sheets open the tab, then File, Download, Comma-separated values (.csv), and import that file on the All tab." : ""}</p></div>`
     : `<table class="ui-tbl pa-tbl"><thead><tr>${COLS.map(([k, label, kind], i)=>th(k, label, kind === "n") + (i === 0 && where ? th("where", where) : "") + (i === 0 && fall ? th("stock", "Stock Quantity", true) : "") + (i === 0 && upd ? th("keepa", "Keepa update") : "")).join("")}</tr></thead>
@@ -4393,8 +4606,12 @@ async function save(){
     return toast("Stock saved: " + some(more, "ASIN") + " in Fall Off for More Stocks" + (back ? ", " + fmt(back) + " back to All" : ""));
   }
   if(!news){
-    toast((m.kind === "cost" ? "Unit Cost" : "Profit, ROI and Break Even") + " saved: " + some(m.sum.changed || 0, "ASIN") + " changed" + (m.kind === "cost" && m.sum.same ? ", " + fmt(m.sum.same) + " the same" : "") + (m.left ? ", " + fmt(m.left) + " not saved because of another cost" : ""));
-    await readRows(); return newBrands();
+    const said = (m.kind === "cost" ? "Unit Cost" : "Profit, ROI and Break Even") + " saved: " + some(m.sum.changed || 0, "ASIN") + " changed" + (m.kind === "cost" && m.sum.same ? ", " + fmt(m.sum.same) + " the same" : "") + (m.left ? ", " + fmt(m.left) + " not saved because of another cost" : "");
+    toast(said);
+    await readRows(); newBrands();
+    const low = m.kind === "figures" && !P.err ? sorted().get("fall").filter(x=>x.w && x.w.low).length : 0;   /* told as the list has it now */
+    if(low) toast(said + ". " + some(low, "ASIN") + " in Fall Off for ROI below -15%");
+    return;
   }
   toast(some(m.sum.added, "ASIN") + " added, " + fmt(m.sum.replaced) + " replaced by a lower Unit Cost, " + fmt(m.sum.kept) + " kept");
   await readAll();
@@ -4432,6 +4649,26 @@ $("pa-tabs").addEventListener("click", e=>{
   draw(); $("pa-table").scrollTop = 0; window.scrollTo(0, 0);
 });
 $("pa-q").addEventListener("input", e=>{ P.q = e.target.value; P.page = 0; draw(); });
+$("pa-main").addEventListener("change", e=>{ const s = e.target.closest && e.target.closest("select.pa-note"); if(s) picked(s); });
+/* left a Notes list: its pick is saved and the table drawn again once the focus has landed, so that the next list or button
+   is not pulled away while it is being reached */
+$("pa-table").addEventListener("focusout", e=>{
+  if(!(e.target.matches && e.target.matches("select.pa-note"))) return;
+  const asin = e.target.dataset.pn;
+  setTimeout(()=>{ if(noteWait && noteWait.asin === asin) flushNote(); if(P.held){ P.held = false; draw(); } }, 0);
+});
+/* while a mouse button is down nothing is drawn (draw() waits): what is pressed is still there when it is let go */
+const ptrUp = ()=>setTimeout(()=>{ if(!ptrDown) return; ptrDown = false; clearTimeout(ptrTimer); if(drawLater){ drawLater = false; draw(); } }, 0);
+document.addEventListener("pointerdown", ()=>{ ptrDown = true; clearTimeout(ptrTimer); ptrTimer = setTimeout(ptrUp, 3000); }, true);
+document.addEventListener("pointerup", ptrUp, true);
+document.addEventListener("pointercancel", ptrUp, true);
+document.addEventListener("keydown", e=>{
+  const how = undoKey(e);
+  if(!how || !P.on || P.view !== "upd" || !P.ready || checking()) return;
+  const t = e.target;
+  if(t && (t.isContentEditable || /^(INPUT|TEXTAREA)$/.test(t.tagName))) return;
+  e.preventDefault(); undoRedo(how);
+});
 $("pa-file").addEventListener("change", e=>{ const f = e.target.files[0]; if(f) takeFile(f); e.target.value = ""; });
 $("pa-main").addEventListener("click", e=>{
   const b = e.target.closest("button"); if(!b || b.disabled) return;
@@ -4452,7 +4689,7 @@ $("pa-main").addEventListener("click", e=>{
   if(d.pdo === "csv"){
     const why = P.view === "fall" || P.view === "nyc", fall = P.view === "fall", st = r => { const s = P.stock.get(r.asin); return s ? s.stock : ""; };
     return csv("Prime Asins - " + TAB_NAME[P.view] + ".csv", [...COLS.map(c=>c[1]), ...(why ? ["Reason"] : []), ...(fall ? ["Stock Quantity"] : [])],
-      shown(sorted().get(P.view)).map(({ r, w })=>[...COLS.map(c=>r[c[0]]), ...(why ? [w.r + (w.more && w.r !== "More Stocks" ? ", More Stocks" : "")] : []), ...(fall ? [st(r)] : [])]));
+      shown(sorted().get(P.view)).map(({ r, w })=>[...COLS.map(c=>r[c[0]]), ...(why ? [reasonsOf(w).join(", ")] : []), ...(fall ? [st(r)] : [])]));
   }
 });
 })();
