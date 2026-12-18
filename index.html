@@ -3979,7 +3979,7 @@ const GONE = ["Not on Keepa", "No data on Keepa"];
    Negative ROI"): picked in Notes, the note its Status gives, as prime_check_note() puts it; with no Status yet (no figures
    yet), or while it waits for the Import of an Export, the note is Check until its Import, which puts the one its Status
    gives then (not the note picked by hand the Export held). */
-const NOTE_CHECK = "Check";
+const NOTE_CHECK = "Check", CHECK_MARK = "\u2713";   /* shown as a check mark only (owner, 12/19: "yung check logo lang") */
 const checkNote = r => r.exported_at ? NOTE_CHECK : GONE.includes(r.keepa_note || "") ? "Not Available" : STATUS_NOTE[r.status] || NOTE_CHECK;
 /* Ctrl+Z undoes, Ctrl+Y and Ctrl+Shift+Z do it again (Cmd on a Mac): "undo", "redo" or "" */
 function undoKey(e){
@@ -4228,11 +4228,12 @@ function cell(r, [k, , kind]){
 /* On the Updating tab Notes is a list to pick from, coloured like the sheet's chips; the other tabs show the chip. A note that
    is not one of the choices (from an old sheet) is shown as it is, and cannot be picked again. */
 const noteCls = v => v === NOTE_CHECK ? " c-chk" : NOTE_COLOR.has(v) ? " c-" + NOTE_COLOR.get(v) : "";
-const noteChip = v => v ? `<span class="pa-nc${noteCls(v)}">${esc(v)}</span>` : "";
+const noteChip = v => !v ? "" : v === NOTE_CHECK ? `<span class="pa-nc c-chk" title="Check: the note its Status gives comes at its Import" aria-label="Check">${CHECK_MARK}</span>`
+  : `<span class="pa-nc${noteCls(v)}">${esc(v)}</span>`;
 function noteSel(r){
   const v = r.notes || "", odd = v && v !== NOTE_CHECK && !NOTE_COLOR.has(v);
   return `<select class="pa-note${noteCls(v)}" data-pn="${esc(r.asin)}" aria-label="Notes of ${esc(r.asin)}"${P.pend.has(r.asin) ? ' aria-busy="true"' : ""}>${
-    odd ? `<option value="${esc(v)}" selected disabled>${esc(v)}</option>` : ""}<option value=""${v ? "" : " selected"}>—</option><option value="${NOTE_CHECK}" class="c-chk"${v === NOTE_CHECK ? " selected" : ""}>${NOTE_CHECK}</option>${
+    odd ? `<option value="${esc(v)}" selected disabled>${esc(v)}</option>` : ""}<option value=""${v ? "" : " selected"}>—</option><option value="${NOTE_CHECK}" class="c-chk" title="Check" aria-label="Check"${v === NOTE_CHECK ? " selected" : ""}>${CHECK_MARK}</option>${
     NOTES.map(([t, c])=>`<option value="${esc(t)}" class="c-${c}"${t === v ? " selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
 }
 /* prime_set_note saves one note at a time, with the note this page showed: a teammate's change in between is not overwritten.
@@ -4405,7 +4406,7 @@ function stockCell(r){
 const ABOUT = { all:"The Prime list, with the same columns as the Asins tab. One row per ASIN: the lowest Unit Cost stays, and one uploaded in Updating is not undone by an older sheet. An ASIN with More Stocks or an ROI below -15% is in Fall Off instead.",
   bkt:"Every ASIN of the brands that are Ungated in a bucket of Ungate Engine V2 (0-6, 7-12, 13-24 or 25+ months), and the ones Not Yet Checked: brands with no bucket yet in V2, still to be checked. The Bucket column says which; pick one above to see only those.",
   fall:"A problem Listing Status in V2, Restricted, no Ungated client in any bucket, More Stocks (more Stock Quantity in the SKU Assessment Desk than Recommended Sellable Qty x Bundle Size) or an ROI % below -15%. More Stocks go back to All when an Upload Stock has less, ROI below -15% when an Import brings a better ROI; until then Export leaves them out.",
-  upd:"The same list as All. Upload the new Unit Costs, update 90Days Average and 30d Sales with Upload Keepa file (keepa.com's Product Viewer export), export (pick From and To, at most 2,000 a file; your name goes in Reviewed by: and their Notes, Status and figures are emptied), then import the file with the new profits (they come back, a note picked by hand too; Date Last Reviewed becomes that day in New York). Upload Stock brings the Stock Quantity from the SKU Assessment Desk. Pick a note in Notes (Check puts the one its Status gives: Good to Order, Low Profit or Negative ROI; with no Status yet it stays Check until its Import): Ctrl+Z undoes your last change, Ctrl+Y does it again." };
+  upd:"The same list as All. Upload the new Unit Costs, update 90Days Average and 30d Sales with Upload Keepa file (keepa.com's Product Viewer export), export (pick From and To, at most 2,000 a file; your name goes in Reviewed by: and their Notes, Status and figures are emptied), then import the file with the new profits (they come back, a note picked by hand too; Date Last Reviewed becomes that day in New York). Upload Stock brings the Stock Quantity from the SKU Assessment Desk. Pick a note in Notes (\u2713 Check puts the one its Status gives: Good to Order, Low Profit or Negative ROI; with no Status yet it stays \u2713 until its Import): Ctrl+Z undoes your last change, Ctrl+Y does it again." };
 /* the control that has the focus is drawn again: its new copy gets the focus back, so a keyboard user keeps the place */
 function focusKey(){
   const a = document.activeElement;
