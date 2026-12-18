@@ -840,6 +840,7 @@ table.pa-tbl .was{color:var(--ink3);text-decoration:line-through;margin-right:6p
 #pa-main .c-sal{background:#ffcfc9;color:#b10202}
 #pa-main .c-grn{background:#11734b;color:#fff}
 #pa-main .c-chk{background:#d7e6f7;color:#163a63}
+#pa-table tbody tr:focus{outline:2px solid var(--walmart);outline-offset:-2px}
 .pa-nc{display:inline-block;padding:2px 9px;border-radius:10px;font:500 12px var(--sans);white-space:nowrap;background:#eef1ef;color:var(--ink)}
 select.pa-note{font:500 12px var(--sans);border:1px solid var(--rule2);border-radius:10px;padding:2px 4px;max-width:180px;background:#fff;color:var(--ink);cursor:pointer}
 select.pa-note[class*="c-"]{border-color:transparent}
@@ -3951,19 +3952,22 @@ function placeOf(row, v2){
    ROI % says so (the same line as the database's: there Recommended Sellable Qty is left empty below it). */
 const ROI_LOW = "ROI below -15%";
 const lowRoi = r => { const n = numOf(r.roi); return n != null && n < -15; };
-/* placeOf, with what takes an ASIN out of All by itself: More Stocks and ROI below -15%. That is Fall Off whatever V2 says, and
-   a Fall Off reason from V2 is still told first. more: the stock numbers, for the page to show. low: the ROI is below -15%. */
+/* placeOf, with what takes an ASIN out of All by itself: More Stocks, ROI below -15% and a note picked by hand. That is Fall Off
+   whatever V2 says, and a Fall Off reason from V2 is still told first. more: the stock numbers, for the page to show. low: the
+   ROI is below -15%. note: the note picked by hand. */
 function whereOf(row, v2, s){
-  const w = placeOf(row, v2), more = overStock(row, s), low = lowRoi(row);
-  if(!more && !low) return w;
-  const o = { t:"fall", r: w && w.t === "fall" ? w.r : more ? "More Stocks" : ROI_LOW };
+  const w = placeOf(row, v2), more = overStock(row, s), low = lowRoi(row), note = noteFall(row);
+  if(!more && !low && !note) return w;
+  const o = { t:"fall", r: w && w.t === "fall" ? w.r : more ? "More Stocks" : low ? ROI_LOW : note };
   if(more) o.more = { stock:s.stock, lim:stockLimit(row) };
   if(low) o.low = true;
+  if(note){ o.note = note; if(note !== (row.notes || "")) o.held = true; }   /* held: the note its Export holds */
   return o;
 }
-const outOfAll = w => !!(w && (w.more || w.low));
+const outOfAll = w => !!(w && (w.more || w.low || w.note));
 /* every reason of an ASIN, the one that is told first first */
-const reasonsOf = w => !w || !w.r ? [] : [w.r, ...(w.more && w.r !== "More Stocks" ? ["More Stocks"] : []), ...(w.low && w.r !== ROI_LOW ? [ROI_LOW] : [])];
+const reasonsOf = w => !w || !w.r ? [] : [w.r, ...(w.more && w.r !== "More Stocks" ? ["More Stocks"] : []), ...(w.low && w.r !== ROI_LOW ? [ROI_LOW] : []),
+  ...(w.note && w.r !== w.note ? [w.note] : [])];
 /* Notes (owner, 2026-12-17): the 26 choices of the Asins tab, in its order, with the colour of its chip. The database takes
    these only (prime_note_ok). red: dark red, yel: light yellow, sal: light salmon, grn: dark green. */
 const NOTES = [["Low Profit","red"],["30 Day Ordering","yel"],["< 2 FBA","red"],["BB %","yel"],["Meltable","yel"],["Supressed BB","sal"],
@@ -3981,6 +3985,13 @@ const GONE = ["Not on Keepa", "No data on Keepa"];
    gives then (not the note picked by hand the Export held). */
 const NOTE_CHECK = "Check", CHECK_MARK = "\u2713";   /* shown as a check mark only (owner, 12/19: "yung check logo lang") */
 const checkNote = r => r.exported_at ? NOTE_CHECK : GONE.includes(r.keepa_note || "") ? "Not Available" : STATUS_NOTE[r.status] || NOTE_CHECK;
+/* A note picked by hand (owner, 12/19: "Pag nagfall ako sa updating malilipat siya sa fall off tapos mawawala siya sa All. Check
+   lang ang hindi mapupunta sa fall off"; answered: the notes that do not follow the Status): it takes the ASIN to Fall Off, out
+   of All and Updating, the note as its reason. \u2713 Check, "—" or a note that follows the Status (Good to Order, Low Profit,
+   Negative ROI, Not Available) brings it back. While an ASIN waits for the Import of an Export, the note picked by hand that
+   the Export holds counts (it comes back at that Import); \u2713 Check or another note changes it. The note, or "" */
+const noteNow = r => r.exported_at && r.held_note && AUTO_NOTES.has(r.notes || "") ? r.held_note : r.notes || "";
+const noteFall = r => { const n = noteNow(r); return n && n !== NOTE_CHECK && !AUTO_NOTES.has(n) ? n : ""; };
 /* Ctrl+Z undoes, Ctrl+Y and Ctrl+Shift+Z do it again (Cmd on a Mac): "undo", "redo" or "" */
 function undoKey(e){
   if(!(e.ctrlKey || e.metaKey) || e.altKey) return "";
@@ -4149,14 +4160,14 @@ function drawExport(saving){
   const el = $("pa-expbox"), upd = P.view === "upd";
   /* x.ask: Export was pressed, the question is shown (From / To stay as they are until Yes or Cancel) */
   const ask = (a, slot) => `<span class="pa-ask" id="pa-ask-${slot}">Export ${fmt(a.from)} – ${fmt(a.to)} (${some(a.n, "ASIN")})?${a.out ? " " + some(a.out, "ASIN")
-      + " in Fall Off now " + (a.out === 1 ? "is" : "are") + " left out." : ""} Their Notes, Status and figures are emptied for everyone until their Import.</span>`;
+      + " in Fall Off now " + (a.out === 1 ? "is" : "are") + " left out." : ""} Their Notes, Status and figures are emptied for everyone until their Import (their Notes until \u2713 Check).</span>`;
   const box = (x, slot, close, says) => !x ? "" : `<div class="pa-exp" data-pbox="${slot}"><span>${says}.</span>
       <label>From <input type="text" inputmode="numeric" class="pa-num" data-pfrom="${slot}" value="${esc(x.fromT)}"${x.ask ? " disabled" : ""}></label>
       <label>To <input type="text" inputmode="numeric" class="pa-num" data-pto="${slot}" value="${esc(x.toT)}"${x.ask ? " disabled" : ""}></label>
       ${x.ask ? ask(x.ask, slot) + `<button class="btn go sm" data-pxyes="${slot}" aria-describedby="pa-ask-${slot}">Yes, export</button><button class="btn sm" data-pxno="${slot}" aria-describedby="pa-ask-${slot}">Cancel</button>`
         : `<button class="btn go sm" data-pxgo="${slot}">Export</button><span class="ui-meta" data-pmsg="${slot}" aria-live="polite"></span>`}
       <span class="ui-spacer"></span><button class="btn sm" data-pdo="${close}">Close</button>
-      <div class="pa-exp-sub ui-meta">At most ${fmt(EXPORT_MAX)} a file. Reviewed by: becomes ${esc(myName() || "your name")} for the ASINs exported, and their Notes, Status, Recommended Sellable Qty, Profit Per Unit, ROI %, Break Even, Total Price and 30D Profit are emptied until their Import.${
+      <div class="pa-exp-sub ui-meta">At most ${fmt(EXPORT_MAX)} a file. Reviewed by: becomes ${esc(myName() || "your name")} for the ASINs exported, and their Notes, Status, Recommended Sellable Qty, Profit Per Unit, ROI %, Break Even, Total Price and 30D Profit are emptied until their Import (their Notes until \u2713 Check; a note picked by hand comes back at the Import).${
         x.done.length ? " Exported: " + x.done.map(([a, b])=>fmt(a) + " – " + fmt(b)).join(", ") + "." : ""}</div></div>`;
   const key = upd ? [P.exp, P.skipExp].map(x=>x ? x.id + "." + x.v : "").join("|") : "";
   if(el.dataset.key !== key){
@@ -4207,7 +4218,9 @@ function shown(list){
 }
 const moreText = m => "Stock Quantity " + fmt(m.stock) + " in the SKU Assessment Desk, more than Recommended Sellable Qty x Bundle Size = " + fmt(m.lim);
 const lowText = "ROI % below -15%: out of All until an Import brings a better one";
-const tipOf = (w, r) => r === "More Stocks" && w.more ? moreText(w.more) : r === ROI_LOW ? lowText : "";
+const noteText = "A note picked in Notes: \u2713 Check, \u201c\u2014\u201d, Good to Order, Low Profit, Negative ROI or Not Available brings it back to All";
+const heldText = "A note picked by hand that its Export holds: it comes back at its Import. \u2713 Check (the note of its Status then) or another note changes it";
+const tipOf = (w, r) => r === "More Stocks" && w.more ? moreText(w.more) : r === ROI_LOW ? lowText : w.note && r === w.note ? (w.held ? heldText : noteText) : "";
 const pill = w => !w ? `<span class="ui-dim">${P.v2err ? "—" : "…"}</span>`
   : w.t === "fall" ? reasonsOf(w).map((r, i)=>`<span class="ui-pill ${i ? "thin" : "bad"}"${tipOf(w, r) ? ` title="${esc(tipOf(w, r))}"` : ""}>${!i && P.view !== "fall" ? "Fall Off · " : ""}${esc(r)}</span>`).join(" ")
   : w.t === "nyc" ? `<span class="ui-pill thin" title="${esc(w.r)}">${nycOn() ? esc(w.r) : PLACE_NAME.nyc}</span>`
@@ -4219,7 +4232,7 @@ const nycOn = () => P.view === "bkt" && (P.reason === PLACE_NAME.nyc || isWhy(P.
 const chipAt = s => isWhy(s) ? placeAt("nyc") + .5 : placeAt(placeKey(s));   /* Buckets: bucket order, the reasons after Not Yet Checked */
 function cell(r, [k, , kind]){
   const v = r[k] || "";
-  if(k === "notes") return `<td class="pa-ntd"${v.length > 24 ? ` title="${esc(v)}"` : ""}>${P.view === "upd" ? noteSel(r) : noteChip(v)}</td>`;
+  if(k === "notes") return `<td class="pa-ntd"${v.length > 24 ? ` title="${esc(v)}"` : ""}>${P.view === "upd" || (P.view === "fall" && noteFall(r)) ? noteSel(r) : noteChip(v)}</td>`;
   if(kind === "l" && /^https?:\/\//i.test(v))
     return `<td><a href="${esc(v)}" target="_blank" rel="noopener">${esc(v.replace(/^https?:\/\/(www\.)?/i, ""))}</a></td>`;
   return `<td class="${kind === "n" ? "num" : k === "asin" || k === "upc" ? "ui-code" : ""}"${v.length > 24 ? ` title="${esc(v)}"` : ""}>${esc(v)}</td>`;
@@ -4403,20 +4416,30 @@ function stockCell(r){
   if(!s) return `<td class="num"><span class="ui-dim">—</span></td>`;
   return `<td class="num" title="${esc(fmt(s.skus) + " SKU" + (s.skus === 1 ? "" : "s") + " in the SKU Assessment Desk, uploaded " + when(s.at) + (lim == null ? "" : ". Recommended Sellable Qty x Bundle Size = " + fmt(lim)))}">${fmt(s.stock)}</td>`;
 }
-const ABOUT = { all:"The Prime list, with the same columns as the Asins tab. One row per ASIN: the lowest Unit Cost stays, and one uploaded in Updating is not undone by an older sheet. An ASIN with More Stocks or an ROI below -15% is in Fall Off instead.",
+const ABOUT = { all:"The Prime list, with the same columns as the Asins tab. One row per ASIN: the lowest Unit Cost stays, and one uploaded in Updating is not undone by an older sheet. An ASIN with More Stocks, an ROI below -15% or a note picked by hand is in Fall Off instead.",
   bkt:"Every ASIN of the brands that are Ungated in a bucket of Ungate Engine V2 (0-6, 7-12, 13-24 or 25+ months), and the ones Not Yet Checked: brands with no bucket yet in V2, still to be checked. The Bucket column says which; pick one above to see only those.",
-  fall:"A problem Listing Status in V2, Restricted, no Ungated client in any bucket, More Stocks (more Stock Quantity in the SKU Assessment Desk than Recommended Sellable Qty x Bundle Size) or an ROI % below -15%. More Stocks go back to All when an Upload Stock has less, ROI below -15% when an Import brings a better ROI; until then Export leaves them out.",
-  upd:"The same list as All. Upload the new Unit Costs, update 90Days Average and 30d Sales with Upload Keepa file (keepa.com's Product Viewer export), export (pick From and To, at most 2,000 a file; your name goes in Reviewed by: and their Notes, Status and figures are emptied), then import the file with the new profits (they come back, a note picked by hand too; Date Last Reviewed becomes that day in New York). Upload Stock brings the Stock Quantity from the SKU Assessment Desk. Pick a note in Notes (\u2713 Check puts the one its Status gives: Good to Order, Low Profit or Negative ROI; with no Status yet it stays \u2713 until its Import): Ctrl+Z undoes your last change, Ctrl+Y does it again." };
+  fall:"A problem Listing Status in V2, Restricted, no Ungated client in any bucket, More Stocks (more Stock Quantity in the SKU Assessment Desk than Recommended Sellable Qty x Bundle Size), an ROI % below -15% or a note picked by hand in Notes (the note is the Reason). More Stocks go back to All when an Upload Stock has less, ROI below -15% when an Import brings a better ROI, a note when \u2713 Check, \u201c\u2014\u201d, Good to Order, Low Profit, Negative ROI or Not Available is picked here (Ctrl+Z works too; while it waits for the Import of an Export, the note the Export holds counts, and only \u2713 Check or another note changes it); until then Export leaves them out.",
+  upd:"The same list as All. Upload the new Unit Costs, update 90Days Average and 30d Sales with Upload Keepa file (keepa.com's Product Viewer export), export (pick From and To, at most 2,000 a file; your name goes in Reviewed by: and their Notes, Status and figures are emptied), then import the file with the new profits (they come back, a note picked by hand too; the other Notes stay empty until \u2713 Check; Date Last Reviewed becomes that day in New York). Upload Stock brings the Stock Quantity from the SKU Assessment Desk. Pick a note in Notes (\u2713 Check puts the one its Status gives: Good to Order, Low Profit or Negative ROI; with no Status yet it stays \u2713 until its Import. \u2713, \u201c\u2014\u201d, Good to Order, Low Profit, Negative ROI and Not Available keep the ASIN here; any other note takes it to Fall Off): Ctrl+Z undoes your last change, Ctrl+Y does it again." };
 /* the control that has the focus is drawn again: its new copy gets the focus back, so a keyboard user keeps the place */
 function focusKey(){
   const a = document.activeElement;
   if(!a || a === document.body || !($("pa-main").contains(a) || $("pa-tabs").contains(a))) return null;
   const k = ["data-pn","data-ps","data-pdo","data-pp","data-pv","data-pr","data-pi","data-pxgo","data-pxyes","data-pxno","data-pfrom","data-pto"].find(k=>a.hasAttribute(k)) || (a.tagName === "A" && a.hasAttribute("href") ? "href" : "");
-  return k ? { tag:a.tagName, k, v:a.getAttribute(k) } : null;
+  /* in a row of the table: the ASINs from that row on, for when the row is gone (a note picked by hand took it to Fall Off) */
+  const tr = a.closest("#pa-table tbody tr"), all = tr ? [...tr.parentNode.children] : [];
+  const after = tr ? all.slice(all.indexOf(tr)).map(rowAsin) : null;
+  return k || tr ? { tag:a.tagName, k, v:k ? a.getAttribute(k) : "", after } : null;
 }
+const rowAsin = tr => tr.children[0] ? tr.children[0].textContent.trim() : "";
 function focusBack(f){
   if(!f || (document.activeElement && document.activeElement !== document.body)) return;
-  const el = [...document.querySelectorAll(f.tag)].find(n=>n.getAttribute(f.k) === f.v && ($("pa-main").contains(n) || $("pa-tabs").contains(n)));
+  let el = f.k ? [...document.querySelectorAll(f.tag)].find(n=>n.getAttribute(f.k) === f.v && ($("pa-main").contains(n) || $("pa-tabs").contains(n))) : null;
+  if(!el && f.after){   /* its row left the list: the row now in its place (the first of those after it still there) gets the focus
+                           itself, so that Tab goes on to its Notes and Enter opens nothing */
+    const rows = [...document.querySelectorAll("#pa-table tbody tr")], by = new Map(rows.map(t=>[rowAsin(t), t]));
+    el = f.after.map(a=>by.get(a)).find(Boolean) || rows[rows.length - 1] || null;
+    if(el) el.tabIndex = -1;
+  }
   if(el) el.focus({ preventScroll:true });
 }
 function draw(){
@@ -4442,7 +4465,7 @@ function drawAll(){
       ${upd && P.ready ? `<button class="btn" data-pdo="cost" title="A file with UPC, Unit Cost and Distributor" ${saving ? "disabled" : ""}>Upload Unit Cost</button>
       <button class="btn" data-pdo="stock" title="The SKU assessment tab of the SKU Assessment Desk, Export CSV with ASIN and Stock Quantity, no filter" ${saving ? "disabled" : ""}>Upload Stock</button>
       <button class="btn" data-pdo="kfile" title="keepa.com, Product Viewer, Export with ASIN, Buy Box: 90 days avg. and Bought in past month" ${saving ? "disabled" : ""}>Upload Keepa file</button>` : ""}
-      ${upd && P.ready ? `<button class="btn" data-pdo="export" title="What is shown below: ASIN, Unit Cost x Bundle Size, 90Days Average. Pick From and To, at most ${fmt(EXPORT_MAX)} a file; your name goes in Reviewed by: and their Notes, Status and figures are emptied until their Import (you are asked first)" ${P.rows.length && !saving ? "" : "disabled"}>Export</button>
+      ${upd && P.ready ? `<button class="btn" data-pdo="export" title="What is shown below: ASIN, Unit Cost x Bundle Size, 90Days Average. Pick From and To, at most ${fmt(EXPORT_MAX)} a file; your name goes in Reviewed by: and their Notes, Status and figures are emptied until their Import, their Notes until \u2713 Check (you are asked first)" ${P.rows.length && !saving ? "" : "disabled"}>Export</button>
       <button class="btn" data-pdo="figures" title="The file with Net Profit, ROI, Breakeven and Buy Cost" ${saving ? "disabled" : ""}>Import</button>` : ""}</div></div>`;
 
   drawExport(saving);
@@ -4464,13 +4487,13 @@ function drawAll(){
   const out = shown(list), pages = Math.max(1, Math.ceil(out.length / PAGE));
   P.page = Math.min(P.page, pages - 1);
   const from = P.page * PAGE, part = out.slice(from, from + PAGE);
-  $("pa-meta").textContent = wait ? (P.view === "fall" && list.length ? "Only More Stocks and ROI below -15% until the buckets are read from V2" : "") : (out.length === list.length ? "" : fmt(out.length) + " of ") + some(list.length, "ASIN") + " · " + some(brands, "brand");
+  $("pa-meta").textContent = wait ? (P.view === "fall" && list.length ? "Only More Stocks, ROI below -15% and notes picked by hand until the buckets are read from V2" : "") : (out.length === list.length ? "" : fmt(out.length) + " of ") + some(list.length, "ASIN") + " · " + some(brands, "brand");
   const where = nycOn() || P.view === "fall" ? "Reason" : P.view === "all" || P.view === "bkt" ? "Bucket" : "", fall = P.view === "fall";
   const th = (k, label, num) => `<th${num ? ' class="num"' : ""}${P.sort === k ? ` aria-sort="${P.dir > 0 ? "ascending" : "descending"}"` : ""}>${
     label ? `<button data-ps="${k}">${esc(label)}</button>` : ""}</th>`;
   /* a Notes list that is open or in use is not pulled away: the table is drawn again when it is left */
   const inUse = document.activeElement;
-  if(inUse && inUse.matches && inUse.matches("#pa-table select.pa-note") && upd && part.length){ P.held = true; }
+  if(inUse && inUse.matches && inUse.matches("#pa-table select.pa-note") && (upd || P.view === "fall")){ P.held = true; }   /* also when its row was the last one */
   else $("pa-table").innerHTML = !part.length ? `<div class="ui-empty"><h3>${wait ? (P.v2err ? "Waiting for V2" : "Reading the buckets from V2…")
       : !P.rows.length ? "No ASINs yet" : list.length ? "Nothing matches" : "Nothing here right now"}</h3><p>${wait && !P.v2err ? "This takes a few seconds."
       : !P.rows.length ? "Start with the Asins tab of Ungate List 3.0: in Google Sheets open the tab, then File, Download, Comma-separated values (.csv), and import that file on the All tab." : ""}</p></div>`
@@ -4605,6 +4628,8 @@ async function takeFile(file, name = P.want){
 /* what there is to check, per file: the groups (key, name, how many), the columns, a line, what to say, how many ASINs are saved */
 const badLine = (x, ...cells) => `<tr>${cells.map((c, i)=>`<td${i ? i === x.num ? ' class="num"' : "" : ' class="ui-code"'}>${esc(c)}</td>`).join("")}<td>Row ${fmt(x.row)}: ${esc(x.why)}, skipped</td></tr>`;
 const wasNow = (was, now) => `<td class="num">${was == null ? "" : `<span class="was">${esc(was)}</span>`}${esc(now)}</td>`;
+/* Upload Stock: what else keeps an ASIN out of All when it is no More Stocks (a note picked by hand, ROI below -15%), or "" */
+const still = x => noteFall(x.cur) || (lowRoi(x.cur) ? ROI_LOW : "");
 const CHECK = {
   asins(m){
     const { add, rep, keep, doubles } = m.plan, noCost = add.filter(x=>costOf(x.r.unit_cost) == null).length;
@@ -4638,7 +4663,7 @@ const CHECK = {
     return { n:diff.length + set.length + same.length, head:["ASIN","Brand","#Profit Per Unit","#ROI %","#Break Even","What happens"],
       groups:[["skip","Other cost, not saved", skip], ["set","New figures", set], ["diff","Other price", diff], ["same","Same figures", same], ["none","Not in the list", none]],
       says:[m.says, skip.length ? "Other cost: the profit in the file was not worked out with Unit Cost x Bundle Size of the list, so it would be wrong. Export those again and run them." : "",
-        "Recommended Sellable Qty, Total Price, 30D Profit and Status are worked out again for the rest, a note picked by hand before the Export comes back, and Date Last Reviewed becomes " + reviewDay() + " (the day in New York) for every ASIN saved.",
+        "Recommended Sellable Qty, Total Price, 30D Profit and Status are worked out again for the rest, a note picked by hand before the Export comes back, Good to Order, Low Profit, Negative ROI and Not Available are emptied (\u2713 Check puts the note of the Status), and Date Last Reviewed becomes " + reviewDay() + " (the day in New York) for every ASIN saved.",
         left ? some(left, "ASIN") + " of the same Export stay empty after this Import (not in this file, or another cost): export and import them again." : "", diff.length ? "Other price: the 90Days Average changed after the Export; saved." : ""],
       line:(x, show)=>show === "bad" || show === "none" ? badLine(x.r ? { row:x.r.row, why:x.why } : x, (x.r || x).asin || "—", "", "", "", "")
         : `<tr><td class="ui-code">${esc(x.cur.asin)}</td><td>${esc(x.cur.brand)}</td>${["ppu","roi","break_even"].map(k=>{
@@ -4668,7 +4693,7 @@ const CHECK = {
     const now = x => (x.wasOver ? "Stays in Fall Off" : "To Fall Off, More Stocks") + (x.r.unread ? " (row " + fmt(x.r.unread) + " could not be used; the rest is more already)" : "");
     const few = was > 0 && skus < 0.8 * was;   /* a filter was on, or another file: the rest would count as 0 */
     return { n:out.length + back.length + ok.length + none.length, after:few ? " anyway" : "", head:["ASIN","Brand","#Stock Quantity","#RSQ x Bundle Size","What happens"],
-      groups:[["out","More Stocks", out], ["back","Back to All", back], ["ok","Not More Stocks", ok], ["none","No RSQ or Bundle Size", none], ["unread","Kept as they are", unread], ["other","Not in the list", other]],
+      groups:[["out","More Stocks", out], ["back","Out of More Stocks", back], ["ok","Not More Stocks", ok], ["none","No RSQ or Bundle Size", none], ["unread","Kept as they are", unread], ["other","Not in the list", other]],
       warn:few ? "This file has " + some(skus, "SKU") + " of the list's ASINs; the last upload had " + fmt(was) + ". Was a filter on in the SKU assessment tab? What is not in the file is saved as 0. Export again with no filter, or save anyway." : "",
       says:["The file: " + some(t.lines, "SKU") + " of " + some(t.asins, "ASIN") + ", " + fmt(t.units) + " units in all. Check that the SKU assessment tab shows the same units with no filter on. ASINs of the list that are not in the file are saved as 0.",
         "More Stocks: more Stock Quantity than Recommended Sellable Qty x Bundle Size. They leave All and Updating for Fall Off, and come back with an upload that has less.",
@@ -4678,8 +4703,8 @@ const CHECK = {
         : `<tr><td class="ui-code">${esc(x.cur.asin)}</td><td>${esc(x.cur.brand)}</td>${show === "unread" ? `<td class="num">${x.was == null ? "—" : fmt(x.was)}</td>`
           : wasNow(x.was == null || x.was === x.r.stock ? null : fmt(x.was), fmt(x.r.stock))}<td class="num">${
           x.lim == null ? "—" : esc((x.cur.qty || "").trim() + " x " + (x.cur.bundle || "").trim() + " = " + fmt(x.lim))}</td><td>${
-          show === "out" ? now(x) : show === "back" ? "Back to All" : show === "unread" ? "Kept" + (x.was == null ? "" : " at " + fmt(x.was)) + ": row " + fmt(x.r.unread) + " could not be used" + (x.r.skus ? " (the rest has " + fmt(x.r.stock) + ")" : "") : show === "none" ? "Not checked: no " + [numOf(x.cur.qty) > 0 ? "" : "Recommended Sellable Qty", numOf(x.cur.bundle) > 0 ? "" : "Bundle Size"].filter(Boolean).join(" or ")
-          : x.r.skus ? "Stays in All" : "Stays in All, not in the file"}</td></tr>` };
+          show === "out" ? now(x) : show === "back" ? (still(x) ? "Out of More Stocks; stays in Fall Off (" + esc(still(x)) + ")" : "Back to All") : show === "unread" ? "Kept" + (x.was == null ? "" : " at " + fmt(x.was)) + ": row " + fmt(x.r.unread) + " could not be used" + (x.r.skus ? " (the rest has " + fmt(x.r.stock) + ")" : "") : show === "none" ? "Not checked: no " + [numOf(x.cur.qty) > 0 ? "" : "Recommended Sellable Qty", numOf(x.cur.bundle) > 0 ? "" : "Bundle Size"].filter(Boolean).join(" or ")
+          : still(x) ? "Stays in Fall Off (" + esc(still(x)) + ")" : x.r.skus ? "Stays in All" : "Stays in All, not in the file"}</td></tr>` };
   },
 };
 function drawImport(){
@@ -4736,7 +4761,8 @@ async function save(){
   if(P.imp === m) P.imp = null;
   if(m.kind === "stock"){   /* told as the list has it now, the same count as the Updating tab's foot */
     await readRows(); newBrands();
-    const more = sorted().get("fall").filter(x=>x.w.more).length, back = m.plan.back.length;
+    const tabs = sorted(), inAll = new Set(tabs.get("all").map(y=>y.r.asin));
+    const more = tabs.get("fall").filter(x=>x.w.more).length, back = m.plan.back.filter(x=>inAll.has(x.cur.asin)).length;
     return toast("Stock saved: " + some(more, "ASIN") + " in Fall Off for More Stocks" + (back ? ", " + fmt(back) + " back to All" : ""));
   }
   if(!news){
@@ -4763,10 +4789,11 @@ function startExport(rows, slot){
   draw(); drawExport();   /* drawn now also while the mouse is down (draw() waits then); the later draw keeps this box */
   const i = $("pa-expbox").querySelector(`[data-pfrom="${slot}"]`); if(i){ i.focus({ preventScroll:true }); i.select(); }
 }
-/* Export: in Fall Off since the box was opened (More Stocks, ROI below -15%; or gone from the list): left out, as Export
-   leaves them out. Export these N (Other cost) takes them all: they need their profits worked out again anyway. */
+/* Export: in Fall Off since the box was opened (More Stocks, ROI below -15%, a note picked by hand; or gone from the list): left
+   out, as Export leaves them out. Export these N (Other cost) takes them all but those with a note picked by hand: they need
+   their profits worked out again anyway. */
 function exportable(slot, part){
-  if(slot !== "exp") return part;
+  if(slot !== "exp") return part.filter(a=>{ const r = P.have.get(a); return !r || !noteFall(r); });
   const now = new Set(sorted().get("upd").map(y=>y.r.asin));
   return part.filter(a=>now.has(a));
 }
@@ -4792,19 +4819,23 @@ async function exportPick(slot){
   if(g.error) return toast(g.error);
   const part = x.asins.slice(g.from - 1, g.to), asins = exportable(slot, part), out = part.length - asins.length;
   if(!asins.length) return toast("Nothing exported: " + some(out, "ASIN") + " of " + fmt(g.from) + " – " + fmt(g.to) + " are in Fall Off now");
-  if(!await saveExport(asins, exportFile(g.from, g.to, n), (part.length === n ? "" : " (" + fmt(g.from) + " – " + fmt(g.to) + " of " + fmt(n) + ")")
-    + (out ? ", " + fmt(out) + " left out (in Fall Off now)" : ""))) return;
+  if(!await saveExport(slot, part, asins, exportFile(g.from, g.to, n), part.length === n ? "" : " (" + fmt(g.from) + " – " + fmt(g.to) + " of " + fmt(n) + ")")) return;
   x.done.push([g.from, g.to]);
   if(g.to < n){ x.fromT = fmt(g.to + 1); x.toT = fmt(Math.min(n, g.to + EXPORT_MAX)); }   /* the next ones, ready */
   x.v++;
   if(P[slot] === x) draw();
 }
-/* the list is caught up first; then Reviewed by: is saved (the database names whoever is signed in); only then the file */
-async function saveExport(asins, file, said){
-  let name = "", lost = false;
+/* the list is caught up first; then Reviewed by: is saved (the database names whoever is signed in); only then the file.
+   part: the ASINs of From / To; which of them go is worked out after the notes and the list are caught up (a note picked by
+   hand just before, or a teammate's, takes one to Fall Off) */
+async function saveExport(slot, part, asked, file, range){   /* asked: the ASINs the question said; fewer can go, never more */
+  let name = "", lost = false, asins = [], said = range;
   const why = await waiting(async ()=>{
     flushNote(); await noteQ;   /* a note picked just before goes first: the Export does not make it fail */
     const off = await catchUp(); if(off) return off;
+    asins = exportable(slot, asked);
+    if(!asins.length) return "they are all in Fall Off now";
+    if(part.length > asins.length) said += ", " + fmt(part.length - asins.length) + " left out (in Fall Off now)";
     const id = crypto.randomUUID(); P.mine.add(id);
     let r; try{ r = await sb.rpc("prime_set_reviewed", { p_asins:asins, p_file:file, p_import:id }); } catch(e){ r = { error:e }; }
     if(r.error || !r.data){
@@ -4824,7 +4855,7 @@ async function saveExport(asins, file, said){
   if(lost){ await readRows(); const r = P.have.get(asins.find(a=>P.have.has(a))); name = (r && r.reviewed_by) || myName(); }
   const list = asins.map(a=>P.have.get(a)).filter(Boolean).map(r=>({ r }));
   csv(file, EXPORT_HEAD, exportRows(list));
-  toast(some(list.length, "ASIN") + " exported" + said + ". Reviewed by: " + name + "; their Notes, Status and figures are empty until their Import");
+  toast(some(list.length, "ASIN") + " exported" + said + ". Reviewed by: " + name + "; their Notes, Status and figures are empty until their Import (their Notes until \u2713 Check)");
   draw();
   return true;
 }
@@ -4882,7 +4913,7 @@ document.addEventListener("pointerup", ptrUp, true);
 document.addEventListener("pointercancel", ptrUp, true);
 document.addEventListener("keydown", e=>{
   const how = undoKey(e);
-  if(!how || !P.on || P.view !== "upd" || !P.ready || checking() || P.wait) return;
+  if(!how || !P.on || (P.view !== "upd" && P.view !== "fall") || !P.ready || checking() || P.wait) return;   /* Updating, and Fall Off (its notes) */
   const t = e.target;
   if(t && (t.isContentEditable || /^(INPUT|TEXTAREA)$/.test(t.tagName))) return;
   e.preventDefault(); undoRedo(how);
