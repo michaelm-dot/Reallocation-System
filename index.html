@@ -839,6 +839,7 @@ table.pa-tbl .was{color:var(--ink3);text-decoration:line-through;margin-right:6p
 #pa-main .c-yel{background:#ffe5a0;color:#473821}
 #pa-main .c-sal{background:#ffcfc9;color:#b10202}
 #pa-main .c-grn{background:#11734b;color:#fff}
+#pa-main .c-chk{background:#d7e6f7;color:#163a63}
 .pa-nc{display:inline-block;padding:2px 9px;border-radius:10px;font:500 12px var(--sans);white-space:nowrap;background:#eef1ef;color:var(--ink)}
 select.pa-note{font:500 12px var(--sans);border:1px solid var(--rule2);border-radius:10px;padding:2px 4px;max-width:180px;background:#fff;color:var(--ink);cursor:pointer}
 select.pa-note[class*="c-"]{border-color:transparent}
@@ -3971,6 +3972,15 @@ const NOTES = [["Low Profit","red"],["30 Day Ordering","yel"],["< 2 FBA","red"],
   ["Private seller","red"],["Asin not Found","red"],["Whole foods/Fresh","red"],["Sec 3","red"],["Not Available","red"],["CND","red"],
   ["Not Found","red"],["Duplicate","red"]];
 const NOTE_COLOR = new Map(NOTES);
+/* the notes that follow the Status (prime_status): Good to Order, Low Profit, Negative ROI; Not Available when Keepa has none */
+const STATUS_NOTE = { Profitable:"Good to Order", "Low Profit":"Low Profit", "Not Profitable":"Negative ROI" };
+const GONE = ["Not on Keepa", "No data on Keepa"];
+/* Check (owner, 2026-12-19: "sa Updating sa Notes maglagay ka ng Check ... kusa ng maglalagay kung Good to Order, Low Profit or
+   Negative ROI"): picked in Notes, the note its Status gives, as prime_check_note() puts it; with no Status yet (no figures
+   yet), or while it waits for the Import of an Export, the note is Check until its Import, which puts the one its Status
+   gives then (not the note picked by hand the Export held). */
+const NOTE_CHECK = "Check";
+const checkNote = r => r.exported_at ? NOTE_CHECK : GONE.includes(r.keepa_note || "") ? "Not Available" : STATUS_NOTE[r.status] || NOTE_CHECK;
 /* Ctrl+Z undoes, Ctrl+Y and Ctrl+Shift+Z do it again (Cmd on a Mac): "undo", "redo" or "" */
 function undoKey(e){
   if(!(e.ctrlKey || e.metaKey) || e.altKey) return "";
@@ -4217,12 +4227,12 @@ function cell(r, [k, , kind]){
 /* ---------- Notes ---------- */
 /* On the Updating tab Notes is a list to pick from, coloured like the sheet's chips; the other tabs show the chip. A note that
    is not one of the choices (from an old sheet) is shown as it is, and cannot be picked again. */
-const noteCls = v => NOTE_COLOR.has(v) ? " c-" + NOTE_COLOR.get(v) : "";
+const noteCls = v => v === NOTE_CHECK ? " c-chk" : NOTE_COLOR.has(v) ? " c-" + NOTE_COLOR.get(v) : "";
 const noteChip = v => v ? `<span class="pa-nc${noteCls(v)}">${esc(v)}</span>` : "";
 function noteSel(r){
-  const v = r.notes || "", odd = v && !NOTE_COLOR.has(v);
+  const v = r.notes || "", odd = v && v !== NOTE_CHECK && !NOTE_COLOR.has(v);
   return `<select class="pa-note${noteCls(v)}" data-pn="${esc(r.asin)}" aria-label="Notes of ${esc(r.asin)}"${P.pend.has(r.asin) ? ' aria-busy="true"' : ""}>${
-    odd ? `<option value="${esc(v)}" selected disabled>${esc(v)}</option>` : ""}<option value=""${v ? "" : " selected"}>—</option>${
+    odd ? `<option value="${esc(v)}" selected disabled>${esc(v)}</option>` : ""}<option value=""${v ? "" : " selected"}>—</option><option value="${NOTE_CHECK}" class="c-chk"${v === NOTE_CHECK ? " selected" : ""}>${NOTE_CHECK}</option>${
     NOTES.map(([t, c])=>`<option value="${esc(t)}" class="c-${c}"${t === v ? " selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
 }
 /* prime_set_note saves one note at a time, with the note this page showed: a teammate's change in between is not overwritten.
@@ -4266,34 +4276,45 @@ function flushNote(){
   const n = noteWait; if(!n) return;
   noteWait = null; clearTimeout(n.timer);
   if(n.to === n.was) return;                        /* went through the list and back */
-  const x = { asin:n.asin, before:n.was, after:n.to, n:++undoN };
+  /* Check: the note its Status gives, shown at once; prime_check_note() says which it is (and the undo keeps that one).
+     check: this change is a Check (its Ctrl+Y is a Check again); checkB: the note before was Check (Ctrl+Z goes back through Check) */
+  const chk = n.to === NOTE_CHECK, r = P.have.get(n.asin);
+  const x = { asin:n.asin, before:n.was, after: chk && r ? checkNote(r) : n.to, n:++undoN, check:chk, checkB:n.was === NOTE_CHECK };
   P.undo.push(x); if(P.undo.length > 200) P.undo.shift();
   P.redo = [];
   setNote(x, "pick");
 }
 /* how: pick, undo or redo. The note shows at once; when the save does not go through, what the database has comes back. */
+const isCheck = (x, how) => how === "undo" ? !!x.checkB : !!x.check;   /* Check, its Ctrl+Y, or Ctrl+Z back to Check */
 function setNote(x, how){
   const r = P.have.get(x.asin), to = how === "undo" ? x.before : x.after, was = how === "undo" ? x.after : x.before;
-  if(r) r.notes = to;
+  const chk = isCheck(x, how);
+  if(r) r.notes = to;   /* a Check: the note it is expected to give (worked out by flushNote or undoRedo) */
   P.pend.set(x.asin, (P.pend.get(x.asin) || 0) + 1);
   stampNote(x.asin); paintNote(x.asin);
-  return noteQ = noteQ.then(()=>sendNote(x, how, to, was));
+  return noteQ = noteQ.then(()=>sendNote(x, how, to, was, chk));
 }
 /* an undo or redo that got no answer goes back on its stack where it was (n: the order of the changes) */
 function putBack(stack, x, up){ let i = stack.length; while(i > 0 && (up ? stack[i - 1].n > x.n : stack[i - 1].n < x.n)) i--; stack.splice(i, 0, x); }
-async function sendNote(x, how, to, was){
+/* a Check that got another note than the page showed (the page did not have the new Status yet): the changes queued after it
+   on that ASIN count on the one shown, so they are sent with the one it got. Kept while the ASIN has changes on their way. */
+const checkGot = new Map();
+async function sendNote(x, how, to, was, chk){
+  const f = checkGot.get(x.asin);
+  if(f && was === f.shown){ was = f.got; if(how === "undo") x.after = f.got; else x.before = f.got; }
   const broke = P.broke.get(x.asin);
   let res;
   if(broke) res = { error:{ message:broke.err } };
-  else { try{ res = await sb.rpc("prime_set_note", { p_asin:x.asin, p_note:to, p_was:was }); } catch(e){ res = { error:e }; } }
+  else { try{ res = await (chk ? sb.rpc("prime_check_note", { p_asin:x.asin, p_was:was }) : sb.rpc("prime_set_note", { p_asin:x.asin, p_note:to, p_was:was })); } catch(e){ res = { error:e }; } }
   const left = (P.pend.get(x.asin) || 1) - 1, d = res.data, r = P.have.get(x.asin);
   const saved = !res.error && !!d && d.saved === true, conflict = !res.error && !!d && d.saved === false;
   if(!saved && !conflict && !broke) P.broke.set(x.asin, { was, err:(res.error && res.error.message) || String(res.error || "no answer") });
   if(left) P.pend.set(x.asin, left); else P.pend.delete(x.asin);
   const late = left ? null : P.late.get(x.asin) || null, gone = left ? null : P.broke.get(x.asin) || null;
-  if(!left){ P.late.delete(x.asin); P.broke.delete(x.asin); }
+  if(!left){ P.late.delete(x.asin); P.broke.delete(x.asin); checkGot.delete(x.asin); }
   if(saved){
     if(d.id) P.myNotes.add(d.id);
+    if(chk) checked(x, how, d.notes ?? "", to, left, !left && !(late && late.id > (d.id || 0)));
     if(r && !left){ r.notes = late && late.id > (d.id || 0) ? late.new_notes : d.notes ?? to; stampNote(x.asin); }
     return paintNote(x.asin);
   }
@@ -4306,10 +4327,22 @@ async function sendNote(x, how, to, was){
     : what + " for " + x.asin + ": " + (res.error && res.error.message || res.error || "no answer") + ". " + (how === "pick" ? "Pick it again." : "Press Ctrl+" + (how === "undo" ? "Z" : "Y") + " to try again."));
   paintNote(x.asin);
 }
+/* what Check gave (shown: what the page showed meanwhile; left: changes after it on their way; last: nothing came after it):
+   the undo / redo keep that note; a Check that changed nothing is nothing to undo; the toast only while it is the last word */
+function checked(x, how, got, shown, left, last){
+  if(how === "undo") x.before = got; else x.after = got;
+  if(left && got !== shown) checkGot.set(x.asin, { shown, got });
+  if(how !== "pick"){   /* its Ctrl+Z / Ctrl+Y said what the page expected; the database gave another */
+    if(last && got !== shown) toast((how === "undo" ? "Undo" : "Redo") + ": Notes of " + x.asin + " " + (got ? quoted(got) : "empty") + (got === NOTE_CHECK ? " again" : ", as its Status says now"));
+    return;
+  }
+  if(got === x.before){ const i = P.undo.lastIndexOf(x); if(i >= 0) P.undo.splice(i, 1); }
+  const r = P.have.get(x.asin);
+  if(last) toast(got !== NOTE_CHECK ? "Check: Notes of " + x.asin + (got === x.before ? " stay " : " ") + (got ? quoted(got) : "empty") + ", as its Status says"
+    : r && r.exported_at ? "Check: " + x.asin + " waits for its Import, its Notes are put then" : "Check: " + x.asin + " has no Status yet, its Notes are put at its Import");
+}
 /* Ctrl+Z / Ctrl+Y on the Updating tab: not while typing in a box, which has its own. Back to a note that follows the Status:
-   the one its Status gives now, as the next Import would (prime_status). */
-const STATUS_NOTE = { Profitable:"Good to Order", "Low Profit":"Low Profit", "Not Profitable":"Negative ROI" };
-const GONE = ["Not on Keepa", "No data on Keepa"];
+   the one its Status gives now, as the next Import would (prime_status). Back to Check, or Check again: as Check does. */
 function undoRedo(how){
   flushNote();
   const x = (how === "undo" ? P.undo : P.redo).pop(), done = how === "undo" ? "Undo" : "Redo";
@@ -4318,7 +4351,8 @@ function undoRedo(how){
   let to = how === "undo" ? x.before : x.after, follows = false;
   if(!r) return toast("Not " + (how === "undo" ? "undone" : "redone") + ": " + x.asin + " is not in the list any more");
   if((r.notes || "") !== now) return toast("Not " + (how === "undo" ? "undone" : "redone") + ": the note of " + x.asin + " is " + (r.notes ? quoted(r.notes) : "empty") + " now, changed after yours");
-  if(Object.values(STATUS_NOTE).includes(to)){
+  if(isCheck(x, how)){ to = checkNote(r); follows = to !== NOTE_CHECK; if(how === "undo") x.before = to; else x.after = to; }
+  else if(Object.values(STATUS_NOTE).includes(to)){
     const fit = GONE.includes(r.keepa_note || "") ? "Not Available" : STATUS_NOTE[r.status] || "";
     if(fit && fit !== to){ to = fit; follows = true; if(how === "undo") x.before = fit; else x.after = fit; }
   }
@@ -4371,7 +4405,7 @@ function stockCell(r){
 const ABOUT = { all:"The Prime list, with the same columns as the Asins tab. One row per ASIN: the lowest Unit Cost stays, and one uploaded in Updating is not undone by an older sheet. An ASIN with More Stocks or an ROI below -15% is in Fall Off instead.",
   bkt:"Every ASIN of the brands that are Ungated in a bucket of Ungate Engine V2 (0-6, 7-12, 13-24 or 25+ months), and the ones Not Yet Checked: brands with no bucket yet in V2, still to be checked. The Bucket column says which; pick one above to see only those.",
   fall:"A problem Listing Status in V2, Restricted, no Ungated client in any bucket, More Stocks (more Stock Quantity in the SKU Assessment Desk than Recommended Sellable Qty x Bundle Size) or an ROI % below -15%. More Stocks go back to All when an Upload Stock has less, ROI below -15% when an Import brings a better ROI; until then Export leaves them out.",
-  upd:"The same list as All. Upload the new Unit Costs, update 90Days Average and 30d Sales with Upload Keepa file (keepa.com's Product Viewer export), export (pick From and To, at most 2,000 a file; your name goes in Reviewed by: and their Notes, Status and figures are emptied), then import the file with the new profits (they come back, a note picked by hand too; Date Last Reviewed becomes that day in New York). Upload Stock brings the Stock Quantity from the SKU Assessment Desk. Pick a note in Notes: Ctrl+Z undoes your last change, Ctrl+Y does it again." };
+  upd:"The same list as All. Upload the new Unit Costs, update 90Days Average and 30d Sales with Upload Keepa file (keepa.com's Product Viewer export), export (pick From and To, at most 2,000 a file; your name goes in Reviewed by: and their Notes, Status and figures are emptied), then import the file with the new profits (they come back, a note picked by hand too; Date Last Reviewed becomes that day in New York). Upload Stock brings the Stock Quantity from the SKU Assessment Desk. Pick a note in Notes (Check puts the one its Status gives: Good to Order, Low Profit or Negative ROI; with no Status yet it stays Check until its Import): Ctrl+Z undoes your last change, Ctrl+Y does it again." };
 /* the control that has the focus is drawn again: its new copy gets the focus back, so a keyboard user keeps the place */
 function focusKey(){
   const a = document.activeElement;
