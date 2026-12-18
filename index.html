@@ -810,6 +810,8 @@ body:not(.pa-on) #pa-tabs, body:not(.pa-on) #pa-main{display:none}
 #pa-main .pa-num{width:84px;padding:5px 8px;border:1px solid var(--rule);border-radius:6px;background:#FAFBFA;font:400 13px var(--sans);color:var(--ink);text-align:right}
 #pa-main .pa-num:focus{background:var(--panel);border-color:var(--ink3)}
 #pa-main .pa-exp-sub{flex-basis:100%}
+#pa-main .pa-ask{font-weight:600;color:var(--ink)}
+#pa-main .pa-num:disabled{opacity:.6}
 #pa-main .pa-bad{color:var(--flag)}
 #pa-main .ui-chip:disabled{opacity:.42;cursor:not-allowed}
 #pa-main .ui-chip:disabled:not(.on):hover{border-color:var(--rule);color:var(--ink2)}
@@ -3607,9 +3609,19 @@ const COLS = [["asin","ASIN","t"],["upc","UPC","t"],["status","Status","t"],["no
   ["exp","exp","n"]];
 /* the columns a tab shows: Updating has no exp and no column without a header (owner, 12/18) */
 const colsOf = view => view === "upd" ? COLS.filter(c=>c[0] !== "exp" && c[0] !== "col_v") : COLS;
-const TABS = [["all","All"],["0-6","0-6 months"],["7-12","7-12 months"],["13-24","13-24 months"],["25+","25+ months"],
-  ["nyc","Not Yet Checked"],["fall","Fall Off"],["upd","Updating"]];
+const TABS = [["all","All"],["bkt","Buckets"],["fall","Fall Off"],["upd","Updating"]];
 const TAB_NAME = Object.fromEntries(TABS);
+/* where an ASIN is (placeOf): V2's four buckets and Not Yet Checked are one tab, Buckets (owner, 12/19), with a Bucket column
+   and a chip for each; Fall Off is its own tab. In this order on the chips and when the Bucket column is sorted. */
+const PLACES = [["0-6","0-6 months"],["7-12","7-12 months"],["13-24","13-24 months"],["25+","25+ months"],["nyc","Not Yet Checked"],["fall","Fall Off"]];
+const PLACE_NAME = Object.fromEntries(PLACES);
+const placeName = t => PLACE_NAME[t] || t;   /* a bucket V2 has and this does not know yet: its own name */
+const placeKey = name => (PLACES.find(p=>p[1] === name) || [name])[0];
+const tabOf = t => t === "fall" ? "fall" : "bkt";
+const placeAt = t => { const i = PLACES.findIndex(p=>p[0] === t); return i < 0 ? PLACES.length : i; };
+/* why an ASIN is Not Yet Checked (placeOf). On Buckets each is a chip too, after Not Yet Checked, once that one is picked. */
+const NYC_WHY = { unread:"Not read from V2 yet", fresh:"Not in V2 yet", nodate:"Ungated, but the client has no activation date", testing:"Still being checked" };
+const isWhy = s => Object.values(NYC_WHY).includes(s);
 /* V2's Listing Status, all but No error */
 const LISTING_BAD = { error:"Error", unavailable:"Unavailable", copy_listing:"Copy Listing", t_code:"T-Code", generic:"Generic" };
 const brandKey = s => String(s ?? "").trim().replace(/\s+/g, " ").toLowerCase();   /* the way V2 names a brand */
@@ -3932,8 +3944,7 @@ function placeOf(row, v2){
   if(f) return { t:"fall", r: LISTING_BAD[f] || f };
   if(s === "bucket") return { t: b.b, r:"" };
   if(s === "gated") return { t:"fall", r:"No Ungated Clients" };
-  return { t:"nyc", r: !b ? "Not read from V2 yet" : s === "new" ? "Not in V2 yet"
-    : s === "nodate" ? "Ungated, but the client has no activation date" : "Still being checked" };
+  return { t:"nyc", r: !b ? NYC_WHY.unread : s === "new" ? NYC_WHY.fresh : s === "nodate" ? NYC_WHY.nodate : NYC_WHY.testing };
 }
 /* ROI below -15% (owner, 2026-12-17): an ROI % below -15 is Fall Off by itself, out of All and Updating, for as long as its
    ROI % says so (the same line as the database's: there Recommended Sellable Qty is left empty below it). */
@@ -4126,10 +4137,14 @@ const myEmail = () => me ? String(me.email || "").toLowerCase() : "";   /* expor
 const exportRuns = plan => new Set([...plan.skip, ...plan.set, ...plan.diff, ...plan.same].map(x=>exportRun(x.cur)).filter(t=>t != null));
 function drawExport(saving){
   const el = $("pa-expbox"), upd = P.view === "upd";
-  const box = (x, slot, close, says) => !x ? "" : `<div class="pa-exp"><span>${says}.</span>
-      <label>From <input type="text" inputmode="numeric" class="pa-num" data-pfrom="${slot}" value="${esc(x.fromT)}"></label>
-      <label>To <input type="text" inputmode="numeric" class="pa-num" data-pto="${slot}" value="${esc(x.toT)}"></label>
-      <button class="btn go sm" data-pxgo="${slot}">Export</button><span class="ui-meta" data-pmsg="${slot}" aria-live="polite"></span>
+  /* x.ask: Export was pressed, the question is shown (From / To stay as they are until Yes or Cancel) */
+  const ask = (a, slot) => `<span class="pa-ask" id="pa-ask-${slot}">Export ${fmt(a.from)} – ${fmt(a.to)} (${some(a.n, "ASIN")})?${a.out ? " " + some(a.out, "ASIN")
+      + " in Fall Off now " + (a.out === 1 ? "is" : "are") + " left out." : ""} Their Notes, Status and figures are emptied for everyone until their Import.</span>`;
+  const box = (x, slot, close, says) => !x ? "" : `<div class="pa-exp" data-pbox="${slot}"><span>${says}.</span>
+      <label>From <input type="text" inputmode="numeric" class="pa-num" data-pfrom="${slot}" value="${esc(x.fromT)}"${x.ask ? " disabled" : ""}></label>
+      <label>To <input type="text" inputmode="numeric" class="pa-num" data-pto="${slot}" value="${esc(x.toT)}"${x.ask ? " disabled" : ""}></label>
+      ${x.ask ? ask(x.ask, slot) + `<button class="btn go sm" data-pxyes="${slot}" aria-describedby="pa-ask-${slot}">Yes, export</button><button class="btn sm" data-pxno="${slot}" aria-describedby="pa-ask-${slot}">Cancel</button>`
+        : `<button class="btn go sm" data-pxgo="${slot}">Export</button><span class="ui-meta" data-pmsg="${slot}" aria-live="polite"></span>`}
       <span class="ui-spacer"></span><button class="btn sm" data-pdo="${close}">Close</button>
       <div class="pa-exp-sub ui-meta">At most ${fmt(EXPORT_MAX)} a file. Reviewed by: becomes ${esc(myName() || "your name")} for the ASINs exported, and their Notes, Status, Recommended Sellable Qty, Profit Per Unit, ROI %, Break Even, Total Price and 30D Profit are emptied until their Import.${
         x.done.length ? " Exported: " + x.done.map(([a, b])=>fmt(a) + " – " + fmt(b)).join(", ") + "." : ""}</div></div>`;
@@ -4145,6 +4160,7 @@ function drawExport(saving){
 function expCheck(saving = !!(P.imp && P.imp.saving) || P.wait > 0){
   ["exp", "skipExp"].forEach(slot=>{
     const x = P[slot], go = $("pa-expbox").querySelector(`[data-pxgo="${slot}"]`), msg = $("pa-expbox").querySelector(`[data-pmsg="${slot}"]`);
+    const yes = $("pa-expbox").querySelector(`[data-pxyes="${slot}"]`); if(yes) yes.disabled = saving;
     if(!x || !go || !msg) return;
     const g = exportRange(x.asins.length, x.fromT, x.toT);
     go.disabled = saving || !!g.error;
@@ -4161,17 +4177,17 @@ function sorted(){
   P.rows.forEach(r=>{
     const w = whereOf(r, P.v2, P.stock.get(r.asin)), x = { r, w };
     if(!outOfAll(w)){ tabs.get("all").push(x); tabs.get("upd").push(x); }   /* Updating is the same list as All */
-    if(w) tabs.get(w.t).push(x);
+    if(w) tabs.get(tabOf(w.t)).push(x);
   });
   return tabs;
 }
 function shown(list){
   const q = P.q.trim().toLowerCase();
-  let out = P.reason ? list.filter(x=>reasonsOf(x.w).includes(P.reason)) : list;   /* also Restricted with More Stocks */
+  let out = P.reason ? list.filter(x=>chipsOf(x.w).includes(P.reason)) : list;   /* also Restricted with More Stocks */
   if(q) out = out.filter(({ r })=>[r.asin, r.upc, r.brand, r.distributor, r.notes, r.status].some(v=>v.toLowerCase().includes(q)));
   if(P.sort){
     const kind = (COLS.find(c=>c[0] === P.sort) || [])[2];
-    const val = P.sort === "keepa" ? x=>x.r.keepa_at || null : P.sort === "stock" ? x=>{ const s = P.stock.get(x.r.asin); return s ? s.stock : null; } : P.sort === "where" ? x=>x.w ? TABS.findIndex(t=>t[0] === x.w.t) + " " + x.w.r : null
+    const val = P.sort === "keepa" ? x=>x.r.keepa_at || null : P.sort === "stock" ? x=>{ const s = P.stock.get(x.r.asin); return s ? s.stock : null; } : P.sort === "where" ? x=>x.w ? placeAt(x.w.t) + " " + x.w.r : null
       : kind === "n" ? x=>numOf(x.r[P.sort]) : kind === "d" ? x=>dateOf(x.r[P.sort]) : x=>x.r[P.sort].toLowerCase() || null;
     /* blanks stay at the end either way */
     out = out.map(x=>[val(x), x]).sort(([a], [b])=>
@@ -4184,8 +4200,13 @@ const lowText = "ROI % below -15%: out of All until an Import brings a better on
 const tipOf = (w, r) => r === "More Stocks" && w.more ? moreText(w.more) : r === ROI_LOW ? lowText : "";
 const pill = w => !w ? `<span class="ui-dim">${P.v2err ? "—" : "…"}</span>`
   : w.t === "fall" ? reasonsOf(w).map((r, i)=>`<span class="ui-pill ${i ? "thin" : "bad"}"${tipOf(w, r) ? ` title="${esc(tipOf(w, r))}"` : ""}>${!i && P.view !== "fall" ? "Fall Off · " : ""}${esc(r)}</span>`).join(" ")
-  : w.t === "nyc" ? `<span class="ui-pill thin" title="${esc(w.r)}">${P.view === "nyc" ? esc(w.r) : "Not Yet Checked"}</span>`
-  : `<span class="ui-pill good">${TAB_NAME[w.t]}</span>`;
+  : w.t === "nyc" ? `<span class="ui-pill thin" title="${esc(w.r)}">${nycOn() ? esc(w.r) : PLACE_NAME.nyc}</span>`
+  : `<span class="ui-pill good">${esc(placeName(w.t))}</span>`;
+/* the chips of a tab: on Buckets the bucket, and for Not Yet Checked also why (shown once Not Yet Checked or one of its
+   reasons is picked); elsewhere the reasons (Fall Off) */
+const chipsOf = w => !w ? [] : P.view === "bkt" ? (w.t === "nyc" ? [PLACE_NAME.nyc, w.r] : [placeName(w.t)]) : reasonsOf(w);
+const nycOn = () => P.view === "bkt" && (P.reason === PLACE_NAME.nyc || isWhy(P.reason));
+const chipAt = s => isWhy(s) ? placeAt("nyc") + .5 : placeAt(placeKey(s));   /* Buckets: bucket order, the reasons after Not Yet Checked */
 function cell(r, [k, , kind]){
   const v = r[k] || "";
   if(k === "notes") return `<td class="pa-ntd"${v.length > 24 ? ` title="${esc(v)}"` : ""}>${P.view === "upd" ? noteSel(r) : noteChip(v)}</td>`;
@@ -4348,14 +4369,14 @@ function stockCell(r){
   return `<td class="num" title="${esc(fmt(s.skus) + " SKU" + (s.skus === 1 ? "" : "s") + " in the SKU Assessment Desk, uploaded " + when(s.at) + (lim == null ? "" : ". Recommended Sellable Qty x Bundle Size = " + fmt(lim)))}">${fmt(s.stock)}</td>`;
 }
 const ABOUT = { all:"The Prime list, with the same columns as the Asins tab. One row per ASIN: the lowest Unit Cost stays, and one uploaded in Updating is not undone by an older sheet. An ASIN with More Stocks or an ROI below -15% is in Fall Off instead.",
-  nyc:"Brands with no bucket yet in Ungate Engine V2. They still have to be checked.",
+  bkt:"Every ASIN of the brands that are Ungated in a bucket of Ungate Engine V2 (0-6, 7-12, 13-24 or 25+ months), and the ones Not Yet Checked: brands with no bucket yet in V2, still to be checked. The Bucket column says which; pick one above to see only those.",
   fall:"A problem Listing Status in V2, Restricted, no Ungated client in any bucket, More Stocks (more Stock Quantity in the SKU Assessment Desk than Recommended Sellable Qty x Bundle Size) or an ROI % below -15%. More Stocks go back to All when an Upload Stock has less, ROI below -15% when an Import brings a better ROI; until then Export leaves them out.",
   upd:"The same list as All. Upload the new Unit Costs, update 90Days Average and 30d Sales with Upload Keepa file (keepa.com's Product Viewer export), export (pick From and To, at most 2,000 a file; your name goes in Reviewed by: and their Notes, Status and figures are emptied), then import the file with the new profits (they come back, a note picked by hand too; Date Last Reviewed becomes that day in New York). Upload Stock brings the Stock Quantity from the SKU Assessment Desk. Pick a note in Notes: Ctrl+Z undoes your last change, Ctrl+Y does it again." };
 /* the control that has the focus is drawn again: its new copy gets the focus back, so a keyboard user keeps the place */
 function focusKey(){
   const a = document.activeElement;
   if(!a || a === document.body || !($("pa-main").contains(a) || $("pa-tabs").contains(a))) return null;
-  const k = ["data-pn","data-ps","data-pdo","data-pp","data-pv","data-pr","data-pi","data-pxgo","data-pfrom","data-pto"].find(k=>a.hasAttribute(k)) || (a.tagName === "A" && a.hasAttribute("href") ? "href" : "");
+  const k = ["data-pn","data-ps","data-pdo","data-pp","data-pv","data-pr","data-pi","data-pxgo","data-pxyes","data-pxno","data-pfrom","data-pto"].find(k=>a.hasAttribute(k)) || (a.tagName === "A" && a.hasAttribute("href") ? "href" : "");
   return k ? { tag:a.tagName, k, v:a.getAttribute(k) } : null;
 }
 function focusBack(f){
@@ -4377,8 +4398,7 @@ function drawAll(){
     !P.ready ? "" : k !== "all" && k !== "upd" && !P.v2 ? "—" : fmt(tabs.get(k).length)}</span></button>`).join("");
 
   const saving = !!(P.imp && P.imp.saving) || P.wait > 0, busy = P.reading || P.v2busy || saving;
-  $("pa-head").innerHTML = `<div class="ui-ph"><div><h2>${TAB_NAME[P.view]}</h2><p>${ABOUT[P.view]
-      || "Every ASIN of the brands that are Ungated in the " + TAB_NAME[P.view] + " bucket of Ungate Engine V2."}</p></div>
+  $("pa-head").innerHTML = `<div class="ui-ph"><div><h2>${TAB_NAME[P.view]}</h2><p>${ABOUT[P.view]}</p></div>
     <div class="ui-acts"><span class="ui-meta">${P.reading ? "Reading the list…" : P.wait ? "Checking the list…" : P.v2busy ? "Reading the buckets from V2…"
         : P.v2at && !upd ? "Buckets read " + esc(when(P.v2at)) : ""}</span>
       ${upd ? "" : `<button class="btn" data-pdo="refresh" ${busy ? "disabled" : ""}>Refresh</button>`}
@@ -4387,7 +4407,7 @@ function drawAll(){
       ${upd && P.ready ? `<button class="btn" data-pdo="cost" title="A file with UPC, Unit Cost and Distributor" ${saving ? "disabled" : ""}>Upload Unit Cost</button>
       <button class="btn" data-pdo="stock" title="The SKU assessment tab of the SKU Assessment Desk, Export CSV with ASIN and Stock Quantity, no filter" ${saving ? "disabled" : ""}>Upload Stock</button>
       <button class="btn" data-pdo="kfile" title="keepa.com, Product Viewer, Export with ASIN, Buy Box: 90 days avg. and Bought in past month" ${saving ? "disabled" : ""}>Upload Keepa file</button>` : ""}
-      ${upd && P.ready ? `<button class="btn" data-pdo="export" title="What is shown below: ASIN, Unit Cost x Bundle Size, 90Days Average. Pick From and To, at most ${fmt(EXPORT_MAX)} a file; your name goes in Reviewed by: and their Notes, Status and figures are emptied until their Import" ${P.rows.length && !saving ? "" : "disabled"}>Export</button>
+      ${upd && P.ready ? `<button class="btn" data-pdo="export" title="What is shown below: ASIN, Unit Cost x Bundle Size, 90Days Average. Pick From and To, at most ${fmt(EXPORT_MAX)} a file; your name goes in Reviewed by: and their Notes, Status and figures are emptied until their Import (you are asked first)" ${P.rows.length && !saving ? "" : "disabled"}>Export</button>
       <button class="btn" data-pdo="figures" title="The file with Net Profit, ROI, Breakeven and Buy Cost" ${saving ? "disabled" : ""}>Import</button>` : ""}</div></div>`;
 
   drawExport(saving);
@@ -4401,15 +4421,16 @@ function drawAll(){
   if(card.hidden) return;
   const reasons = new Map();
   const count = r => reasons.set(r, (reasons.get(r) || 0) + 1);
-  if(split) list.forEach(x=>reasonsOf(x.w).forEach(count));
+  if(split) list.forEach(x=>chipsOf(x.w).forEach(count));
   if(P.reason && !reasons.has(P.reason)) P.reason = "";
-  $("pa-chips").innerHTML = reasons.size < 2 ? "" : [["", list.length], ...[...reasons].sort((a, b)=>b[1] - a[1])].map(([r, n])=>
+  const chipList = [...reasons].filter(([r])=>!(P.view === "bkt" && isWhy(r) && !nycOn()));
+  $("pa-chips").innerHTML = chipList.length < 2 ? "" : [["", list.length], ...chipList.sort(P.view === "bkt" ? (a, b)=>chipAt(a[0]) - chipAt(b[0]) || b[1] - a[1] : (a, b)=>b[1] - a[1])].map(([r, n])=>
     `<button class="ui-chip${r === P.reason ? " on" : ""}" data-pr="${esc(r)}" aria-pressed="${r === P.reason}">${esc(r) || "All"}<em>${fmt(n)}</em></button>`).join("");
   const out = shown(list), pages = Math.max(1, Math.ceil(out.length / PAGE));
   P.page = Math.min(P.page, pages - 1);
   const from = P.page * PAGE, part = out.slice(from, from + PAGE);
   $("pa-meta").textContent = wait ? (P.view === "fall" && list.length ? "Only More Stocks and ROI below -15% until the buckets are read from V2" : "") : (out.length === list.length ? "" : fmt(out.length) + " of ") + some(list.length, "ASIN") + " · " + some(brands, "brand");
-  const where = P.view === "all" ? "Bucket" : P.view === "nyc" || P.view === "fall" ? "Reason" : "", fall = P.view === "fall";
+  const where = nycOn() || P.view === "fall" ? "Reason" : P.view === "all" || P.view === "bkt" ? "Bucket" : "", fall = P.view === "fall";
   const th = (k, label, num) => `<th${num ? ' class="num"' : ""}${P.sort === k ? ` aria-sort="${P.dir > 0 ? "ascending" : "descending"}"` : ""}>${
     label ? `<button data-ps="${k}">${esc(label)}</button>` : ""}</th>`;
   /* a Notes list that is open or in use is not pulled away: the table is drawn again when it is left */
@@ -4707,14 +4728,34 @@ function startExport(rows, slot){
   draw(); drawExport();   /* drawn now also while the mouse is down (draw() waits then); the later draw keeps this box */
   const i = $("pa-expbox").querySelector(`[data-pfrom="${slot}"]`); if(i){ i.focus({ preventScroll:true }); i.select(); }
 }
+/* Export: in Fall Off since the box was opened (More Stocks, ROI below -15%; or gone from the list): left out, as Export
+   leaves them out. Export these N (Other cost) takes them all: they need their profits worked out again anyway. */
+function exportable(slot, part){
+  if(slot !== "exp") return part;
+  const now = new Set(sorted().get("upd").map(y=>y.r.asin));
+  return part.filter(a=>now.has(a));
+}
+/* Export pressed (or Enter in From / To): asked first, in the box (owner, 12/19), the focus on Cancel so that one more Enter
+   does not export. Yes exports what it says; Cancel, Escape or Close does nothing. */
+function askExport(slot){
+  const x = P[slot]; if(!x) return;
+  const g = exportRange(x.asins.length, x.fromT, x.toT);
+  if(g.error) return toast(g.error);
+  const part = x.asins.slice(g.from - 1, g.to), n = exportable(slot, part).length;
+  if(!n) return toast("Nothing to export: " + some(part.length, "ASIN") + " of " + fmt(g.from) + " – " + fmt(g.to) + " are in Fall Off now");
+  x.ask = { from:g.from, to:g.to, n, out:part.length - n, asins:exportable(slot, part) }; x.v++; drawExport();
+  const c = $("pa-expbox").querySelector(`[data-pxno="${slot}"]`); if(c) c.focus({ preventScroll:true });
+}
+function unask(slot){
+  const x = P[slot]; if(!x || !x.ask) return;
+  x.ask = null; x.v++; drawExport();
+  const i = $("pa-expbox").querySelector(`[data-pfrom="${slot}"]`); if(i){ i.focus({ preventScroll:true }); i.select(); }
+}
 async function exportPick(slot){
   const x = P[slot]; if(!x) return;
   const g = exportRange(x.asins.length, x.fromT, x.toT), n = x.asins.length;
   if(g.error) return toast(g.error);
-  /* Export: in Fall Off since the box was opened (More Stocks, ROI below -15%; or gone from the list): left out, as Export
-     leaves them out. Export these N (Other cost) takes them all: they need their profits worked out again anyway. */
-  const now = slot === "exp" ? new Set(sorted().get("upd").map(y=>y.r.asin)) : null, part = x.asins.slice(g.from - 1, g.to);
-  const asins = now ? part.filter(a=>now.has(a)) : part, out = part.length - asins.length;
+  const part = x.asins.slice(g.from - 1, g.to), asins = exportable(slot, part), out = part.length - asins.length;
   if(!asins.length) return toast("Nothing exported: " + some(out, "ASIN") + " of " + fmt(g.from) + " – " + fmt(g.to) + " are in Fall Off now");
   if(!await saveExport(asins, exportFile(g.from, g.to, n), (part.length === n ? "" : " (" + fmt(g.from) + " – " + fmt(g.to) + " of " + fmt(n) + ")")
     + (out ? ", " + fmt(out) + " left out (in Fall Off now)" : ""))) return;
@@ -4783,6 +4824,10 @@ $("pa-main").addEventListener("input", e=>{
   P[slot][t.dataset.pfrom ? "fromT" : "toT"] = t.value; expCheck();
 });
 $("pa-main").addEventListener("keydown", e=>{
+  /* a held Enter in a box: its repeats press nothing (not Cancel, not Yes), the question stays */
+  if(e.key === "Enter" && e.repeat && e.target.closest && e.target.closest(".pa-exp[data-pbox]")){ e.preventDefault(); return; }
+  const bx = e.key === "Escape" && e.target.closest && e.target.closest(".pa-exp[data-pbox]");
+  if(bx && P[bx.dataset.pbox] && P[bx.dataset.pbox].ask){ e.preventDefault(); return unask(bx.dataset.pbox); }
   const t = e.target, slot = e.key === "Enter" && !e.repeat && !e.isComposing && t.dataset && (t.dataset.pfrom || t.dataset.pto); if(!slot) return;   /* a held Enter is one file */
   e.preventDefault();
   const go = $("pa-expbox").querySelector(`[data-pxgo="${slot}"]`); if(go && !go.disabled) go.click();
@@ -4811,7 +4856,23 @@ $("pa-file").addEventListener("change", e=>{ const f = e.target.files[0]; if(f) 
 $("pa-main").addEventListener("click", e=>{
   const b = e.target.closest("button"); if(!b || b.disabled) return;
   const d = b.dataset;
-  if(d.pxgo) return exportPick(d.pxgo);
+  if(d.pxgo) return askExport(d.pxgo);
+  if(d.pxno) return unask(d.pxno);
+  if(d.pxyes){
+    const slot = d.pxyes, x = P[slot]; if(!x || !x.ask) return;
+    /* Yes exports what the question said: if the list changed while it asked (an ASIN in or out of Fall Off), it asks again */
+    const now = exportable(slot, x.asins.slice(x.ask.from - 1, x.ask.to));
+    x.ask = (now.join(" ") === x.ask.asins.join(" ")) ? x.ask : null;
+    if(!x.ask){
+      x.v++; drawExport(); askExport(slot);
+      if(P[slot] && P[slot].ask) toast("The list changed while it asked: check the numbers again");
+      else { const i = $("pa-expbox").querySelector(`[data-pfrom="${slot}"]`); if(i) i.focus({ preventScroll:true }); }
+      return;
+    }
+    x.ask = null; x.v++; drawExport();   /* back to From / To; the focus on its Export, which gets it back after the file */
+    const go = $("pa-expbox").querySelector(`[data-pxgo="${slot}"]`); if(go) go.focus({ preventScroll:true });
+    return exportPick(slot);
+  }
   if(d.ps){ P.exp = null; if(P.sort !== d.ps){ P.sort = d.ps; P.dir = 1; } else if(P.dir > 0) P.dir = -1; else P.sort = ""; P.page = 0; return draw(); }
   if(d.pr !== undefined){ P.exp = null; P.reason = d.pr; P.page = 0; return draw(); }
   if(d.pp){ P.page += Number(d.pp); draw(); $("pa-table").scrollTop = 0; return; }
@@ -4830,9 +4891,12 @@ $("pa-main").addEventListener("click", e=>{
   if(d.pdo === "cancel"){ const begun = P.imp.queue; P.imp = null; draw(); if(begun) readAll(); return; }
   if(d.pdo === "save") return save();
   if(d.pdo === "csv"){
-    const why = P.view === "fall" || P.view === "nyc", fall = P.view === "fall", st = r => { const s = P.stock.get(r.asin); return s ? s.stock : ""; };
-    return csv("Prime Asins - " + TAB_NAME[P.view] + ".csv", [...COLS.map(c=>c[1]), ...(why ? ["Reason"] : []), ...(fall ? ["Stock Quantity"] : [])],
-      shown(sorted().get(P.view)).map(({ r, w })=>[...COLS.map(c=>r[c[0]]), ...(why ? [reasonsOf(w).join(", ")] : []), ...(fall ? [st(r)] : [])]));
+    const bkt = P.view === "bkt", fall = P.view === "fall", st = r => { const s = P.stock.get(r.asin); return s ? s.stock : ""; };
+    /* Buckets: which one, and why for Not Yet Checked; the chip picked is in the name */
+    return csv("Prime Asins - " + TAB_NAME[P.view] + (bkt && P.reason ? " - " + P.reason : "") + ".csv",
+      [...COLS.map(c=>c[1]), ...(bkt ? ["Bucket", "Reason"] : fall ? ["Reason"] : []), ...(fall ? ["Stock Quantity"] : [])],
+      shown(sorted().get(P.view)).map(({ r, w })=>[...COLS.map(c=>r[c[0]]), ...(bkt ? [placeName(w.t), w.t === "nyc" ? w.r : ""] : fall ? [reasonsOf(w).join(", ")] : []),
+        ...(fall ? [st(r)] : [])]));
   }
 });
 })();
