@@ -3790,6 +3790,21 @@ function exportRange(n, fromT, toT){
   if(to - from + 1 > EXPORT_MAX) return { error:"At most " + f(EXPORT_MAX) + " a file" };
   return { from, to };
 }
+/* Export empties what the Import brings back (owner, 2026-12-18: "pag nag export mawawala yung data na iuupdate nila ... Pag
+   nag import ... babalik"), as prime_set_reviewed() does: Notes, Status, Recommended Sellable Qty, Profit Per Unit, ROI %, Break
+   Even, Total Price, 30D Profit. A note picked by hand is held and comes back at the Import unless one picked by hand is on it
+   then; a row still waiting from an Export before keeps the note it holds. r is changed in place (the Notes undo keeps its rows).
+   at: the time the database gave all of that Export's ASINs (exported_at), so the rows of one Export can be told. */
+const AUTO_NOTES = new Set(["", "Good to Order", "Low Profit", "Negative ROI", "Not Available"]);
+const EMPTIED = ["notes","status","qty","ppu","roi","break_even","total","p30"];
+function exportedRow(r, name, email, at){
+  const held = !AUTO_NOTES.has(r.notes || "") ? r.notes : r.exported_at ? r.held_note || "" : "";
+  EMPTIED.forEach(k=>{ r[k] = ""; });
+  return Object.assign(r, { held_note:held, reviewed_by:name, exported_at:at, exported_by:email });
+}
+/* exported, and not back from an Import yet; exportRun: which Export (one time for all its ASINs), null if none */
+const stillEmpty = r => !!r.exported_at && !r.roi;
+const exportRun = r => r && r.exported_at ? Date.parse(r.exported_at) : null;
 /* Date Last Reviewed as prime_set_figures() writes it: the day in New York, MM/DD/YYYY */
 const reviewDay = (t = Date.now()) => new Date(t).toLocaleDateString("en-US", { timeZone:"America/New_York", month:"2-digit", day:"2-digit", year:"numeric" });
 const exportFile = (from, to, n) => "Prime Asins - Export" + (from === 1 && to === n ? "" : " " + from + "-" + to) + ".csv";
@@ -4106,6 +4121,9 @@ async function readFresh(){
    pick which go in a file, at most EXPORT_MAX; whoever exports is written in Reviewed by: for them. Drawn again only when it
    changes (another Export, a file done), so what is being typed in From / To stays. */
 const myName = () => me ? reviewerName((me.user_metadata || {}).full_name, me.email) : "";
+const myEmail = () => me ? String(me.email || "").toLowerCase() : "";   /* exported_by, as the database writes it */
+/* the Exports an Import file's ASINs came from (exportRun of each): its ASINs not saved by it are told as still empty */
+const exportRuns = plan => new Set([...plan.skip, ...plan.set, ...plan.diff, ...plan.same].map(x=>exportRun(x.cur)).filter(t=>t != null));
 function drawExport(saving){
   const el = $("pa-expbox"), upd = P.view === "upd";
   const box = (x, slot, close, says) => !x ? "" : `<div class="pa-exp"><span>${says}.</span>
@@ -4113,7 +4131,7 @@ function drawExport(saving){
       <label>To <input type="text" inputmode="numeric" class="pa-num" data-pto="${slot}" value="${esc(x.toT)}"></label>
       <button class="btn go sm" data-pxgo="${slot}">Export</button><span class="ui-meta" data-pmsg="${slot}" aria-live="polite"></span>
       <span class="ui-spacer"></span><button class="btn sm" data-pdo="${close}">Close</button>
-      <div class="pa-exp-sub ui-meta">At most ${fmt(EXPORT_MAX)} a file. Reviewed by: becomes ${esc(myName() || "your name")} for the ASINs exported.${
+      <div class="pa-exp-sub ui-meta">At most ${fmt(EXPORT_MAX)} a file. Reviewed by: becomes ${esc(myName() || "your name")} for the ASINs exported, and their Notes, Status, Recommended Sellable Qty, Profit Per Unit, ROI %, Break Even, Total Price and 30D Profit are emptied until their Import.${
         x.done.length ? " Exported: " + x.done.map(([a, b])=>fmt(a) + " – " + fmt(b)).join(", ") + "." : ""}</div></div>`;
   const key = upd ? [P.exp, P.skipExp].map(x=>x ? x.id + "." + x.v : "").join("|") : "";
   if(el.dataset.key !== key){
@@ -4217,6 +4235,7 @@ function notesSince(seq0){
 function picked(el){
   const asin = el.dataset.pn, r = P.have.get(asin);
   if(!r) return;
+  if(P.wait){ el.value = r.notes || ""; el.className = "pa-note" + noteCls(r.notes || ""); return toast("Not saved: wait until the Export or the file check is done"); }
   if(noteWait && noteWait.asin !== asin) flushNote();
   if(!noteWait) noteWait = { asin, was:r.notes || "" };
   noteWait.to = el.value; el.className = "pa-note" + noteCls(el.value);
@@ -4331,7 +4350,7 @@ function stockCell(r){
 const ABOUT = { all:"The Prime list, with the same columns as the Asins tab. One row per ASIN: the lowest Unit Cost stays, and one uploaded in Updating is not undone by an older sheet. An ASIN with More Stocks or an ROI below -15% is in Fall Off instead.",
   nyc:"Brands with no bucket yet in Ungate Engine V2. They still have to be checked.",
   fall:"A problem Listing Status in V2, Restricted, no Ungated client in any bucket, More Stocks (more Stock Quantity in the SKU Assessment Desk than Recommended Sellable Qty x Bundle Size) or an ROI % below -15%. More Stocks go back to All when an Upload Stock has less, ROI below -15% when an Import brings a better ROI; until then Export leaves them out.",
-  upd:"The same list as All. Upload the new Unit Costs, update 90Days Average and 30d Sales with Upload Keepa file (keepa.com's Product Viewer export), export (pick From and To, at most 2,000 a file; your name goes in Reviewed by:), then import the file with the new profits (Date Last Reviewed becomes that day in New York). Upload Stock brings the Stock Quantity from the SKU Assessment Desk. Pick a note in Notes: Ctrl+Z undoes your last change, Ctrl+Y does it again." };
+  upd:"The same list as All. Upload the new Unit Costs, update 90Days Average and 30d Sales with Upload Keepa file (keepa.com's Product Viewer export), export (pick From and To, at most 2,000 a file; your name goes in Reviewed by: and their Notes, Status and figures are emptied), then import the file with the new profits (they come back, a note picked by hand too; Date Last Reviewed becomes that day in New York). Upload Stock brings the Stock Quantity from the SKU Assessment Desk. Pick a note in Notes: Ctrl+Z undoes your last change, Ctrl+Y does it again." };
 /* the control that has the focus is drawn again: its new copy gets the focus back, so a keyboard user keeps the place */
 function focusKey(){
   const a = document.activeElement;
@@ -4368,7 +4387,7 @@ function drawAll(){
       ${upd && P.ready ? `<button class="btn" data-pdo="cost" title="A file with UPC, Unit Cost and Distributor" ${saving ? "disabled" : ""}>Upload Unit Cost</button>
       <button class="btn" data-pdo="stock" title="The SKU assessment tab of the SKU Assessment Desk, Export CSV with ASIN and Stock Quantity, no filter" ${saving ? "disabled" : ""}>Upload Stock</button>
       <button class="btn" data-pdo="kfile" title="keepa.com, Product Viewer, Export with ASIN, Buy Box: 90 days avg. and Bought in past month" ${saving ? "disabled" : ""}>Upload Keepa file</button>` : ""}
-      ${upd && P.ready ? `<button class="btn" data-pdo="export" title="What is shown below: ASIN, Unit Cost x Bundle Size, 90Days Average. Pick From and To, at most ${fmt(EXPORT_MAX)} a file; your name goes in Reviewed by:" ${P.rows.length && !saving ? "" : "disabled"}>Export</button>
+      ${upd && P.ready ? `<button class="btn" data-pdo="export" title="What is shown below: ASIN, Unit Cost x Bundle Size, 90Days Average. Pick From and To, at most ${fmt(EXPORT_MAX)} a file; your name goes in Reviewed by: and their Notes, Status and figures are emptied until their Import" ${P.rows.length && !saving ? "" : "disabled"}>Export</button>
       <button class="btn" data-pdo="figures" title="The file with Net Profit, ROI, Breakeven and Buy Cost" ${saving ? "disabled" : ""}>Import</button>` : ""}</div></div>`;
 
   drawExport(saving);
@@ -4558,11 +4577,13 @@ const CHECK = {
           : (x.pct > 0 ? "Up " : "Down ") + (Math.abs(x.pct) < 1 ? "less than 1" : fmt(Math.round(Math.abs(x.pct)))) + "%"}</td></tr>` };
   },
   figures(m){
-    const { skip, diff, set, same, none } = m.plan;
+    const { skip, diff, set, same, none } = m.plan, saved = new Set([...set, ...diff].map(x=>x.cur.asin)), runs = exportRuns(m.plan);
+    const left = P.rows.filter(r=>stillEmpty(r) && runs.has(exportRun(r)) && !saved.has(r.asin)).length;
     return { n:diff.length + set.length + same.length, head:["ASIN","Brand","#Profit Per Unit","#ROI %","#Break Even","What happens"],
       groups:[["skip","Other cost, not saved", skip], ["set","New figures", set], ["diff","Other price", diff], ["same","Same figures", same], ["none","Not in the list", none]],
       says:[m.says, skip.length ? "Other cost: the profit in the file was not worked out with Unit Cost x Bundle Size of the list, so it would be wrong. Export those again and run them." : "",
-        "Recommended Sellable Qty, Total Price, 30D Profit and Status are worked out again for the rest, and Date Last Reviewed becomes " + reviewDay() + " (the day in New York) for every ASIN saved.", diff.length ? "Other price: the 90Days Average changed after the Export; saved." : ""],
+        "Recommended Sellable Qty, Total Price, 30D Profit and Status are worked out again for the rest, a note picked by hand before the Export comes back, and Date Last Reviewed becomes " + reviewDay() + " (the day in New York) for every ASIN saved.",
+        left ? some(left, "ASIN") + " of the same Export stay empty after this Import (not in this file, or another cost): export and import them again." : "", diff.length ? "Other price: the 90Days Average changed after the Export; saved." : ""],
       line:(x, show)=>show === "bad" || show === "none" ? badLine(x.r ? { row:x.r.row, why:x.why } : x, (x.r || x).asin || "—", "", "", "", "")
         : `<tr><td class="ui-code">${esc(x.cur.asin)}</td><td>${esc(x.cur.brand)}</td>${["ppu","roi","break_even"].map(k=>{
           const now = k === "roi" ? x.r.roi.toFixed(2) + "%" : money(x.r[k]);
@@ -4634,6 +4655,7 @@ async function save(){
     m.queue = kind.send(m.plan);
     m.id = crypto.randomUUID(); m.sum = { added:0, replaced:0, kept:0 }; P.mine.add(m.id);
     m.left = m.kind === "figures" ? m.plan.skip.length : 0;
+    if(m.kind === "figures") m.runs = exportRuns(m.plan);   /* before the save: the ones saved wait no more after it */
   }
   const again = !!m.err;
   m.saving = true; m.err = ""; draw();
@@ -4667,7 +4689,8 @@ async function save(){
     toast(said);
     await readRows(); newBrands();
     const low = m.kind === "figures" && !P.err ? sorted().get("fall").filter(x=>x.w && x.w.low).length : 0;   /* told as the list has it now */
-    if(low) toast(said + ". " + some(low, "ASIN") + " in Fall Off for ROI below -15%");
+    const left = m.kind === "figures" && !P.err && m.runs ? P.rows.filter(r=>stillEmpty(r) && m.runs.has(exportRun(r))).length : 0;
+    if(low || left) toast(said + (low ? ". " + some(low, "ASIN") + " in Fall Off for ROI below -15%" : "") + (left ? ". " + some(left, "ASIN") + " of the same Export are still empty" : ""));
     return;
   }
   toast(some(m.sum.added, "ASIN") + " added, " + fmt(m.sum.replaced) + " replaced by a lower Unit Cost, " + fmt(m.sum.kept) + " kept");
@@ -4688,8 +4711,13 @@ async function exportPick(slot){
   const x = P[slot]; if(!x) return;
   const g = exportRange(x.asins.length, x.fromT, x.toT), n = x.asins.length;
   if(g.error) return toast(g.error);
-  const asins = x.asins.slice(g.from - 1, g.to);
-  if(!await saveExport(asins, exportFile(g.from, g.to, n), asins.length === n ? "" : " (" + fmt(g.from) + " – " + fmt(g.to) + " of " + fmt(n) + ")")) return;
+  /* Export: in Fall Off since the box was opened (More Stocks, ROI below -15%; or gone from the list): left out, as Export
+     leaves them out. Export these N (Other cost) takes them all: they need their profits worked out again anyway. */
+  const now = slot === "exp" ? new Set(sorted().get("upd").map(y=>y.r.asin)) : null, part = x.asins.slice(g.from - 1, g.to);
+  const asins = now ? part.filter(a=>now.has(a)) : part, out = part.length - asins.length;
+  if(!asins.length) return toast("Nothing exported: " + some(out, "ASIN") + " of " + fmt(g.from) + " – " + fmt(g.to) + " are in Fall Off now");
+  if(!await saveExport(asins, exportFile(g.from, g.to, n), (part.length === n ? "" : " (" + fmt(g.from) + " – " + fmt(g.to) + " of " + fmt(n) + ")")
+    + (out ? ", " + fmt(out) + " left out (in Fall Off now)" : ""))) return;
   x.done.push([g.from, g.to]);
   if(g.to < n){ x.fromT = fmt(g.to + 1); x.toT = fmt(Math.min(n, g.to + EXPORT_MAX)); }   /* the next ones, ready */
   x.v++;
@@ -4697,20 +4725,30 @@ async function exportPick(slot){
 }
 /* the list is caught up first; then Reviewed by: is saved (the database names whoever is signed in); only then the file */
 async function saveExport(asins, file, said){
-  let name = "";
+  let name = "", lost = false;
   const why = await waiting(async ()=>{
+    flushNote(); await noteQ;   /* a note picked just before goes first: the Export does not make it fail */
     const off = await catchUp(); if(off) return off;
     const id = crypto.randomUUID(); P.mine.add(id);
     let r; try{ r = await sb.rpc("prime_set_reviewed", { p_asins:asins, p_file:file, p_import:id }); } catch(e){ r = { error:e }; }
-    if(r.error || !r.data) return "Reviewed by: could not be saved (" + ((r.error && (r.error.message || r.error)) || "no answer") + ")";
+    if(r.error || !r.data){
+      /* saved with only its answer lost: its line is there, so it was exported */
+      let line = null; try{ line = (await sb.from("prime_imports").select("id").eq("id", id).maybeSingle()).data; } catch(e){ /* not known */ }
+      if(line){ lost = true; return ""; }
+      P.mine.delete(id);   /* if it lands after all, this page reads the list again like a teammate's */
+      return "Reviewed by: could not be saved (" + ((r.error && (r.error.message || r.error)) || "no answer") + ")";
+    }
     name = r.data.name || "";
-    asins.forEach(a=>{ const row = P.have.get(a); if(row) row.reviewed_by = name; });
+    const at = r.data.at || new Date().toISOString(), em = myEmail();   /* what the database did, so the list shows it now */
+    asins.forEach(a=>{ const row = P.have.get(a); if(row) exportedRow(row, name, em, at); });
+    replan();
     return "";
   });
   if(why){ toast("Not exported: " + why); return false; }
+  if(lost){ await readRows(); const r = P.have.get(asins.find(a=>P.have.has(a))); name = (r && r.reviewed_by) || myName(); }
   const list = asins.map(a=>P.have.get(a)).filter(Boolean).map(r=>({ r }));
   csv(file, EXPORT_HEAD, exportRows(list));
-  toast(some(list.length, "ASIN") + " exported" + said + ". Reviewed by: " + name);
+  toast(some(list.length, "ASIN") + " exported" + said + ". Reviewed by: " + name + "; their Notes, Status and figures are empty until their Import");
   draw();
   return true;
 }
@@ -4764,7 +4802,7 @@ document.addEventListener("pointerup", ptrUp, true);
 document.addEventListener("pointercancel", ptrUp, true);
 document.addEventListener("keydown", e=>{
   const how = undoKey(e);
-  if(!how || !P.on || P.view !== "upd" || !P.ready || checking()) return;
+  if(!how || !P.on || P.view !== "upd" || !P.ready || checking() || P.wait) return;
   const t = e.target;
   if(t && (t.isContentEditable || /^(INPUT|TEXTAREA)$/.test(t.tagName))) return;
   e.preventDefault(); undoRedo(how);
