@@ -1,6 +1,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Reallocation desk</title>
+<title>USAW-Systems</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500&display=swap" rel="stylesheet">
@@ -649,7 +649,7 @@
 
 <div id="gate" hidden>
   <div class="gatebox">
-    <div class="wordmark" style="margin-bottom:20px">Reallocation desk<span id="g-domain">company addresses only</span></div>
+    <div class="wordmark" style="margin-bottom:20px">USAW-Systems<span id="g-domain">company addresses only</span></div>
     <button class="btn go" id="g-google" style="width:100%;padding:11px;font-size:15px">Continue with Google</button>
     <p class="note" style="margin:14px 0 0;font-size:12.5px">Use your work Google account. First time in,
       your access is set up for you.</p>
@@ -658,7 +658,7 @@
 </div>
 
 <aside id="sidenav">
-  <div class="brand"><div class="wordmark">Reallocation desk<span id="batchchip">O2I &rarr; Amazon &rarr; Walmart &rarr; For Liquidation</span></div></div>
+  <div class="brand"><div class="wordmark">USAW-Systems<span id="batchchip">O2I &rarr; Amazon &rarr; Walmart &rarr; For Liquidation</span></div></div>
   <div class="navlabel">Apps</div>
   <div id="app-switch">
     <button data-app="desk" aria-current="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>Reallocation desk</button>
@@ -4416,7 +4416,7 @@ function stockCell(r){
   if(!s) return `<td class="num"><span class="ui-dim">—</span></td>`;
   return `<td class="num" title="${esc(fmt(s.skus) + " SKU" + (s.skus === 1 ? "" : "s") + " in the SKU Assessment Desk, uploaded " + when(s.at) + (lim == null ? "" : ". Recommended Sellable Qty x Bundle Size = " + fmt(lim)))}">${fmt(s.stock)}</td>`;
 }
-const ABOUT = { all:"The Prime list, with the same columns as the Asins tab. One row per ASIN: the lowest Unit Cost stays, and one uploaded in Updating is not undone by an older sheet. An ASIN with More Stocks, an ROI below -15% or a note picked by hand is in Fall Off instead.",
+const ABOUT = { all:"The Prime list, with the same columns as the Asins tab. One row per ASIN: the lowest Unit Cost stays, and one uploaded in Updating is not undone by an older sheet. An ASIN with More Stocks, an ROI below -15% or a note picked by hand is in Fall Off instead. Import new ASINs works out Recommended Sellable Qty, Total Price and 30D Profit with the formula (ROI %, 30d Sales, KEHE case packs) for the ASINs it adds or replaces.",
   bkt:"Every ASIN of the brands that are Ungated in a bucket of Ungate Engine V2 (0-6, 7-12, 13-24 or 25+ months), and the ones Not Yet Checked: brands with no bucket yet in V2, still to be checked. The Bucket column says which; pick one above to see only those.",
   fall:"A problem Listing Status in V2, Restricted, no Ungated client in any bucket, More Stocks (more Stock Quantity in the SKU Assessment Desk than Recommended Sellable Qty x Bundle Size), an ROI % below -15% or a note picked by hand in Notes (the note is the Reason). More Stocks go back to All when an Upload Stock has less, ROI below -15% when an Import brings a better ROI, a note when \u2713 Check, \u201c\u2014\u201d, Good to Order, Low Profit, Negative ROI or Not Available is picked here (Ctrl+Z works too; while it waits for the Import of an Export, the note the Export holds counts, and only \u2713 Check or another note changes it); until then Export leaves them out.",
   upd:"The same list as All. Upload the new Unit Costs, update 90Days Average and 30d Sales with Upload Keepa file (keepa.com's Product Viewer export), export (pick From and To, at most 2,000 a file; your name goes in Reviewed by: and their Notes, Status and figures are emptied), then import the file with the new profits (they come back, a note picked by hand too; the other Notes stay empty until \u2713 Check; Date Last Reviewed becomes that day in New York). Upload Stock brings the Stock Quantity from the SKU Assessment Desk. Pick a note in Notes (\u2713 Check puts the one its Status gives: Good to Order, Low Profit or Negative ROI; with no Status yet it stays \u2713 until its Import. \u2713, \u201c\u2014\u201d, Good to Order, Low Profit, Negative ROI and Not Available keep the ASIN here; any other note takes it to Fall Off): Ctrl+Z undoes your last change, Ctrl+Y does it again." };
@@ -4635,7 +4635,8 @@ const CHECK = {
     const { add, rep, keep, doubles } = m.plan, noCost = add.filter(x=>costOf(x.r.unit_cost) == null).length;
     return { n:add.length + rep.length, head:["ASIN","Brand","Distributor","#Unit Cost","What happens"],
       groups:[["add","New", add], ["rep","Lower Unit Cost", rep], ["keep","Kept as they are", keep]],
-      says:[doubles ? some(doubles, "double") + " in the file: only the lowest Unit Cost of each ASIN is used." : "",
+      says:["Recommended Sellable Qty, Total Price and 30D Profit of the ASINs added or replaced are worked out with the formula (ROI %, 30d Sales, KEHE case packs) when they have an ROI, not taken from the file.",
+        doubles ? some(doubles, "double") + " in the file: only the lowest Unit Cost of each ASIN is used." : "",
         noCost ? some(noCost, "new ASIN") + " without a Unit Cost: added; a later upload with a cost replaces " + (noCost === 1 ? "it." : "them.") : "",
         m.missing.length ? "Not in the file" + (rep.length ? ", so replaced rows keep what they had there: " : ": ") + m.missing.join(", ") + "." : ""],
       line:(x, show)=>show === "bad" ? badLine(x, x.asin || "—", x.brand, "", "")
@@ -4675,8 +4676,8 @@ const CHECK = {
     const { set, same, back, blank, none, out } = m.plan, kept = [...set, ...back, ...same].filter(x=>x.keptAvg).length;
     return { n:set.length + back.length + same.length, head:["ASIN","Brand","#90Days Average","#30d Sales","What happens"],
       groups:[["set","New numbers", set], ["back","Back on Keepa", back], ["same","Same numbers", same], ["blank","No data in the file", blank], ["none","Not in the list", none]],
-      says:["90Days Average = Buy Box: 90 days avg., 30d Sales = Bought in past month. Profit, ROI and Status follow at the next Import.",
-        back.length ? "Back on Keepa: Keepa had said " + (back.length === 1 ? "it is" : "they are") + " gone (Not Available); the file has " + (back.length === 1 ? "it, so its Notes follow its" : "them, so their Notes follow their") + " Status again." : "",
+      says:["90Days Average = Buy Box: 90 days avg., 30d Sales = Bought in past month. With new numbers, Recommended Sellable Qty, Total Price, 30D Profit and Status are worked out again at once (the formula: ROI %, 30d Sales, KEHE case packs); Profit and ROI come with the next Import.",
+        back.length ? "Back on Keepa: Keepa had said " + (back.length === 1 ? "it is" : "they are") + " gone (Not Available); the file has " + (back.length === 1 ? "it, so a Not Available note follows its" : "them, so a Not Available note follows their") + " Status again." : "",
         kept ? some(kept, "ASIN") + " without a Buy Box average in the file " + (kept === 1 ? "keeps its" : "keep their") + " 90Days Average." : "",
         blank.length ? some(blank.length, "ASIN") + " of the list " + (blank.length === 1 ? "has" : "have") + " only the ASIN in the file (no Brand, Title, Buy Box or sales): Keepa has no data on "
           + (blank.length === 1 ? "it, so it stays as it is." : "them, so they stay as they are.") : "",
