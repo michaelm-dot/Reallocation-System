@@ -4456,6 +4456,8 @@ function drawAll(){
     !P.ready ? "" : k !== "all" && k !== "upd" && !P.v2 ? "—" : fmt(tabs.get(k).length)}</span></button>`).join("");
 
   const saving = !!(P.imp && P.imp.saving) || P.wait > 0, busy = P.reading || P.v2busy || saving;
+  /* Copy all ASINs (owner, 12/22): what is shown below, as Export takes it; with a search, its count is on the button */
+  const q = P.q.trim(), copyN = !upd ? 0 : q ? shown(list).length : list.length;
   $("pa-head").innerHTML = `<div class="ui-ph"><div><h2>${TAB_NAME[P.view]}</h2><p>${ABOUT[P.view]}</p></div>
     <div class="ui-acts"><span class="ui-meta">${P.reading ? "Reading the list…" : P.wait ? "Checking the list…" : P.v2busy ? "Reading the buckets from V2…"
         : P.v2at && !upd ? "Buckets read " + esc(when(P.v2at)) : ""}</span>
@@ -4465,7 +4467,8 @@ function drawAll(){
       ${upd && P.ready ? `<button class="btn" data-pdo="cost" title="A file with UPC, Unit Cost and Distributor" ${saving ? "disabled" : ""}>Upload Unit Cost</button>
       <button class="btn" data-pdo="stock" title="The SKU assessment tab of the SKU Assessment Desk, Export CSV with ASIN and Stock Quantity, no filter" ${saving ? "disabled" : ""}>Upload Stock</button>
       <button class="btn" data-pdo="kfile" title="keepa.com, Product Viewer, Export with ASIN, Buy Box: 90 days avg. and Bought in past month" ${saving ? "disabled" : ""}>Upload Keepa file</button>` : ""}
-      ${upd && P.ready ? `<button class="btn" data-pdo="export" title="What is shown below: ASIN, Unit Cost x Bundle Size, 90Days Average. Pick From and To, at most ${fmt(EXPORT_MAX)} a file; your name goes in Reviewed by: and their Notes, Status and figures are emptied until their Import, their Notes until \u2713 Check (you are asked first)" ${P.rows.length && !saving ? "" : "disabled"}>Export</button>
+      ${upd && P.ready ? `<button class="btn" data-pdo="copy" title="The ASINs shown below, one per line, to paste in a sheet or in keepa.com's Product Viewer" ${copyN ? "" : "disabled"}>${q ? "Copy " + some(copyN, "ASIN") : "Copy all ASINs"}</button>
+      <button class="btn" data-pdo="export" title="What is shown below: ASIN, Unit Cost x Bundle Size, 90Days Average. Pick From and To, at most ${fmt(EXPORT_MAX)} a file; your name goes in Reviewed by: and their Notes, Status and figures are emptied until their Import, their Notes until \u2713 Check (you are asked first)" ${P.rows.length && !saving ? "" : "disabled"}>Export</button>
       <button class="btn" data-pdo="figures" title="The file with Net Profit, ROI, Breakeven and Buy Cost" ${saving ? "disabled" : ""}>Import</button>` : ""}</div></div>`;
 
   drawExport(saving);
@@ -4919,6 +4922,25 @@ document.addEventListener("keydown", e=>{
   if(t && (t.isContentEditable || /^(INPUT|TEXTAREA)$/.test(t.tagName))) return;
   e.preventDefault(); undoRedo(how);
 });
+/* Copy all ASINs (owner, 12/22): one per line, for a sheet or keepa.com's Product Viewer. Nothing is saved. A browser without
+   the clipboard API (or one that says no) gets the old way, a hidden box and copy. */
+async function copyAsins(asins){
+  if(!asins.length) return;
+  const text = asins.join("\n");
+  let ok = false;
+  try{ await navigator.clipboard.writeText(text); ok = true; }
+  catch(e){
+    const t = document.createElement("textarea");
+    t.value = text; t.readOnly = true; t.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0";
+    document.body.appendChild(t); t.focus({ preventScroll:true }); t.select();
+    try{ ok = document.execCommand("copy") === true; }catch(e2){ ok = false; }
+    t.remove();
+    /* the focus back on Copy: looked up again, the buttons may have been drawn again while the clipboard answered */
+    const c = $("pa-head").querySelector('button[data-pdo="copy"]');
+    if(c && !c.disabled && (!document.activeElement || document.activeElement === document.body)) c.focus({ preventScroll:true });
+  }
+  toast(ok ? some(asins.length, "ASIN") + " copied, one per line" : "The ASINs could not be copied: the browser did not allow it");
+}
 $("pa-file").addEventListener("change", e=>{ const f = e.target.files[0]; if(f) takeFile(f); e.target.value = ""; });
 $("pa-main").addEventListener("click", e=>{
   const b = e.target.closest("button"); if(!b || b.disabled) return;
@@ -4948,6 +4970,7 @@ $("pa-main").addEventListener("click", e=>{
   if(d.pdo === "v2") return readV2();
   if(KIND[d.pdo]){ P.want = d.pdo; return $("pa-file").click(); }
   if(d.pdo === "export") return startExport(shown(sorted().get("upd")).map(x=>x.r), "exp");
+  if(d.pdo === "copy") return copyAsins(shown(sorted().get("upd")).map(x=>x.r.asin));
   if(d.pdo === "redo") return startExport(P.imp.plan.skip.map(x=>x.cur), "skipExp");
   if(d.pdo === "expclose" || d.pdo === "redoclose"){
     P[d.pdo === "expclose" ? "exp" : "skipExp"] = null; draw();
