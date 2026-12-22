@@ -3792,29 +3792,30 @@ function planFigures(rows, have){
 const EXPORT_HEAD = ["ASIN","Unit Cost","90Days Average"];
 const exportRows = list => list.map(({ r })=>[r.asin, bundleCost(r), costOf(r.avg90)].map((v, i)=>i && v != null ? "$" + v.toFixed(2) : v ?? ""));
 /* at most EXPORT_MAX ASINs a file (owner, 2026-12-18: "0-2000, 2001 to ..."), and From / To say which ("kung ilan lang ang
-   eexport"). Of n ASINs: { from, to } (1 is the first, both go in the file), or { error } */
+   eexport"). Of n ASINs: { from, to } (1 is the first, both go in the file), or { error }. max: Copy has none (Infinity). */
 const EXPORT_MAX = 2000;
-function exportRange(n, fromT, toT){
+function exportRange(n, fromT, toT, max = EXPORT_MAX){
   const num = t => { const c = String(t ?? "").replace(/[,\s]/g, ""); return /^\d{1,7}$/.test(c) ? Number(c) : null; };
   const from = num(fromT), to = num(toT), f = x => x.toLocaleString("en-US");
-  if(!n) return { error:"Nothing to export" };
+  if(!n) return { error:max === EXPORT_MAX ? "Nothing to export" : "Nothing to copy" };
   if(from == null || to == null) return { error:"From and To are whole numbers" };
   if(from < 1 || from > n) return { error:"From is 1 to " + f(n) };
   if(to < from || to > n) return { error:"To is " + f(from) + " to " + f(n) };
-  if(to - from + 1 > EXPORT_MAX) return { error:"At most " + f(EXPORT_MAX) + " a file" };
+  if(to - from + 1 > max) return { error:"At most " + f(max) + " a file" };
   return { from, to };
 }
 /* Export empties what the Import brings back (owner, 2026-12-18: "pag nag export mawawala yung data na iuupdate nila ... Pag
    nag import ... babalik"), as prime_set_reviewed() does: Notes, Status, Recommended Sellable Qty, Profit Per Unit, ROI %, Break
    Even, Total Price, 30D Profit. A note picked by hand is held and comes back at the Import unless one picked by hand is on it
    then; a row still waiting from an Export before keeps the note it holds. r is changed in place (the Notes undo keeps its rows).
-   at: the time the database gave all of that Export's ASINs (exported_at), so the rows of one Export can be told. */
+   at: the time the database gave all of that Export's ASINs (exported_at), so the rows of one Export can be told. Reviewed by:
+   is not the Export's any more (owner, 12/22: whoever Imports; prime_set_figures writes it). */
 const AUTO_NOTES = new Set(["", "Good to Order", "Low Profit", "Negative ROI", "Not Available"]);
 const EMPTIED = ["notes","status","qty","ppu","roi","break_even","total","p30"];
-function exportedRow(r, name, email, at){
+function exportedRow(r, email, at){
   const held = !AUTO_NOTES.has(r.notes || "") ? r.notes : r.exported_at ? r.held_note || "" : "";
   EMPTIED.forEach(k=>{ r[k] = ""; });
-  return Object.assign(r, { held_note:held, reviewed_by:name, exported_at:at, exported_by:email });
+  return Object.assign(r, { held_note:held, exported_at:at, exported_by:email });
 }
 /* exported, and not back from an Import yet; exportRun: which Export (one time for all its ASINs), null if none */
 const stillEmpty = r => !!r.exported_at && !r.roi;
@@ -3822,7 +3823,8 @@ const exportRun = r => r && r.exported_at ? Date.parse(r.exported_at) : null;
 /* Date Last Reviewed as prime_set_figures() writes it: the day in New York, MM/DD/YYYY */
 const reviewDay = (t = Date.now()) => new Date(t).toLocaleDateString("en-US", { timeZone:"America/New_York", month:"2-digit", day:"2-digit", year:"numeric" });
 const exportFile = (from, to, n) => "Prime Asins - Export" + (from === 1 && to === n ? "" : " " + from + "-" + to) + ".csv";
-/* Reviewed by: as prime_reviewer() in the database writes it (owner, 12/18: the name and the surname's first letter): the
+/* Reviewed by: as prime_reviewer() in the database writes it at an Import (owner, 12/18: the name and the surname's first letter;
+   12/22: whoever Imports): the
    given name(s) and the surname's first letter, in capitals ("Mary Grace Camiso" -> MARY GRACE C.); one word stays as it is;
    no name: the e-mail before the @ */
 function reviewerName(full, email){
@@ -4012,7 +4014,7 @@ const some = (n, w) => fmt(n) + " " + w + (n === 1 ? "" : "s");
 const when = t => new Date(t).toLocaleString("en-US", { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" });
 const PAGE = 100, V2_FRESH = 10 * 60 * 1000;
 const P = { on:false, view:"all", rows:[], have:new Map(), stock:new Map(), pend:new Map(), undo:[], redo:[], myNotes:new Set(), held:false, noteAt:new Map(), noteTop:null, late:new Map(), broke:new Map(), ready:false, reading:false, err:"", last:null, lastUpd:null, lastStock:null, mark:"", read:null, wait:0, want:"asins",
-  v2:null, v2at:0, v2busy:false, v2err:"", q:"", sort:"", dir:1, reason:"", page:0, imp:null, ch:null, mine:new Set(), exp:null, skipExp:null, chk:null,
+  v2:null, v2at:0, v2busy:false, v2err:"", q:"", sort:"", dir:1, reason:"", page:0, imp:null, ch:null, mine:new Set(), exp:null, skipExp:null, chk:null, copy:null,
   from:"", asked:"" };   /* from: every keepa_at (Upload Keepa file) up to here is on this page. read: the newest readRows(). wait: a file or an Export is waiting for the list */
 let expSeq = 0, rowsTurn = 0, v2Turn = 0, liveTimer = null, freshTimer = null, ptrDown = false, drawLater = false, ptrTimer = null;
 
@@ -4156,8 +4158,10 @@ async function readFresh(){
 
 /* ---------- Export ---------- */
 /* P.exp: the ASINs as shown when Export was pressed; P.skipExp: the Other cost ASINs of an Import (Export these N). From / To
-   pick which go in a file, at most EXPORT_MAX; whoever exports is written in Reviewed by: for them. Drawn again only when it
-   changes (another Export, a file done), so what is being typed in From / To stays. */
+   pick which go in a file, at most EXPORT_MAX (Reviewed by: is written by the Import since 12/22, not by the Export). P.copy:
+   the ASINs as shown when Copy was pressed, the same box with no limit (owner, 12/22: "maglagay ka ng copy option pwedeng mag
+   lagay kung ilan asins ang icocopy"). Drawn again only when it changes (another Export, a file done), so what is being typed in
+   From / To stays. */
 const myName = () => me ? reviewerName((me.user_metadata || {}).full_name, me.email) : "";
 const myEmail = () => me ? String(me.email || "").toLowerCase() : "";   /* exported_by, as the database writes it */
 /* the Exports an Import file's ASINs came from (exportRun of each): its ASINs not saved by it are told as still empty */
@@ -4167,36 +4171,40 @@ function drawExport(saving){
   /* x.ask: Export was pressed, the question is shown (From / To stay as they are until Yes or Cancel) */
   const ask = (a, slot) => `<span class="pa-ask" id="pa-ask-${slot}">Export ${fmt(a.from)} – ${fmt(a.to)} (${some(a.n, "ASIN")})?${a.out ? " " + some(a.out, "ASIN")
       + " in Fall Off now " + (a.out === 1 ? "is" : "are") + " left out." : ""} Their Notes, Status and figures are emptied for everyone until their Import (their Notes until \u2713 Check).</span>`;
+  const cp = slot => slot === "copy";
   const box = (x, slot, close, says) => !x ? "" : `<div class="pa-exp" data-pbox="${slot}"><span>${says}.</span>
       <label>From <input type="text" inputmode="numeric" class="pa-num" data-pfrom="${slot}" value="${esc(x.fromT)}"${x.ask ? " disabled" : ""}></label>
       <label>To <input type="text" inputmode="numeric" class="pa-num" data-pto="${slot}" value="${esc(x.toT)}"${x.ask ? " disabled" : ""}></label>
       ${x.ask ? ask(x.ask, slot) + `<button class="btn go sm" data-pxyes="${slot}" aria-describedby="pa-ask-${slot}">Yes, export</button><button class="btn sm" data-pxno="${slot}" aria-describedby="pa-ask-${slot}">Cancel</button>`
-        : `<button class="btn go sm" data-pxgo="${slot}">Export</button><span class="ui-meta" data-pmsg="${slot}" aria-live="polite"></span>`}
+        : `<button class="btn go sm" data-pxgo="${slot}">${cp(slot) ? "Copy" : "Export"}</button><span class="ui-meta" data-pmsg="${slot}" aria-live="polite"></span>`}
       <span class="ui-spacer"></span><button class="btn sm" data-pdo="${close}">Close</button>
-      <div class="pa-exp-sub ui-meta">At most ${fmt(EXPORT_MAX)} a file. Reviewed by: becomes ${esc(myName() || "your name")} for the ASINs exported, and their Notes, Status, Recommended Sellable Qty, Profit Per Unit, ROI %, Break Even, Total Price and 30D Profit are emptied until their Import (their Notes until \u2713 Check; a note picked by hand comes back at the Import).${
-        x.done.length ? " Exported: " + x.done.map(([a, b])=>fmt(a) + " – " + fmt(b)).join(", ") + "." : ""}</div></div>`;
+      <div class="pa-exp-sub ui-meta">${cp(slot) ? "One per line, for a sheet or keepa.com's Product Viewer. Nothing is saved."
+        : "At most " + fmt(EXPORT_MAX) + " a file. Their Notes, Status, Recommended Sellable Qty, Profit Per Unit, ROI %, Break Even, Total Price and 30D Profit are emptied until their Import (their Notes until \u2713 Check; a note picked by hand comes back at the Import), which also writes Reviewed by:."}${
+        x.done.length ? (cp(slot) ? " Copied: " : " Exported: ") + x.done.map(([a, b])=>fmt(a) + " – " + fmt(b)).join(", ") + "." : ""}</div></div>`;
   /* \u2713 Check all asks first (owner, 12/22), the focus on Cancel */
   const chk = c => !c ? "" : `<div class="pa-exp" data-pbox="chk"><span class="pa-ask" id="pa-ask-chk">\u2713 Check all: put the Notes of ${some(c.asins.length, "ASIN")} as their Status says (Good to Order, Low Profit, Negative ROI)?${
       c.wait ? " " + some(c.wait, "ASIN") + (c.wait === 1 ? " has" : " have") + " no Status yet or wait" + (c.wait === 1 ? "s" : "") + " for the Import of an Export: \u2713 until then." : ""}${
       c.gone ? " " + some(c.gone, "ASIN") + " not on Keepa: Not Available." : ""} The Notes change for everyone, and Ctrl+Z does not undo it.</span>
       <button class="btn go sm" data-pcyes="chk" aria-describedby="pa-ask-chk">Yes, check</button><button class="btn sm" data-pcno="chk" aria-describedby="pa-ask-chk">Cancel</button></div>`;
-  const key = upd ? [P.exp, P.skipExp].map(x=>x ? x.id + "." + x.v : "").join("|") + "|" + (P.chk ? P.chk.id : "") : "";
+  const key = upd ? [P.exp, P.skipExp, P.copy].map(x=>x ? x.id + "." + x.v : "").join("|") + "|" + (P.chk ? P.chk.id : "") : "";
   if(el.dataset.key !== key){
     el.dataset.key = key;
     el.innerHTML = !upd ? "" : box(P.exp, "exp", "expclose", P.exp && some(P.exp.asins.length, "ASIN") + " as shown when Export was pressed")
-      + box(P.skipExp, "skipExp", "redoclose", P.skipExp && "Other cost of " + esc(P.skipExp.file) + ": " + some(P.skipExp.asins.length, "ASIN")) + chk(P.chk);
+      + box(P.skipExp, "skipExp", "redoclose", P.skipExp && "Other cost of " + esc(P.skipExp.file) + ": " + some(P.skipExp.asins.length, "ASIN"))
+      + box(P.copy, "copy", "copyclose", P.copy && some(P.copy.asins.length, "ASIN") + " as shown when Copy was pressed") + chk(P.chk);
   }
   expCheck(saving);
 }
-/* the Export button of a box: off while From / To are not right, or while something is being saved */
+/* the Export button of a box: off while From / To are not right, or while something is being saved; Copy only while From / To
+   are not right (it saves nothing) */
 function expCheck(saving = !!(P.imp && P.imp.saving) || P.wait > 0){
-  ["exp", "skipExp"].forEach(slot=>{
+  ["exp", "skipExp", "copy"].forEach(slot=>{
     const x = P[slot], go = $("pa-expbox").querySelector(`[data-pxgo="${slot}"]`), msg = $("pa-expbox").querySelector(`[data-pmsg="${slot}"]`);
     const yes = $("pa-expbox").querySelector(`[data-pxyes="${slot}"]`); if(yes) yes.disabled = saving;
     const cy = $("pa-expbox").querySelector("[data-pcyes]"); if(cy) cy.disabled = saving;
     if(!x || !go || !msg) return;
-    const g = exportRange(x.asins.length, x.fromT, x.toT);
-    go.disabled = saving || !!g.error;
+    const g = exportRange(x.asins.length, x.fromT, x.toT, slot === "copy" ? Infinity : EXPORT_MAX);
+    go.disabled = (slot !== "copy" && saving) || !!g.error;
     msg.textContent = g.error || some(g.to - g.from + 1, "ASIN");
     msg.classList.toggle("pa-bad", !!g.error);
   });
@@ -4465,7 +4473,7 @@ function drawAll(){
     !P.ready ? "" : k !== "all" && k !== "upd" && !P.v2 ? "—" : fmt(tabs.get(k).length)}</span></button>`).join("");
 
   const saving = !!(P.imp && P.imp.saving) || P.wait > 0, busy = P.reading || P.v2busy || saving;
-  /* Copy all ASINs (owner, 12/22): what is shown below, as Export takes it; with a search, its count is on the button */
+  /* Copy (owner, 12/22): what is shown below, as Export takes it, From / To in its box; with a search, the count on \u2713 Check */
   const q = P.q.trim(), copyN = !upd ? 0 : q ? shown(list).length : list.length;
   $("pa-head").innerHTML = `<div class="ui-ph"><div><h2>${TAB_NAME[P.view]}</h2></div>
     <div class="ui-acts"><span class="ui-meta">${P.reading ? "Reading the list…" : P.wait ? "Checking the list…" : P.v2busy ? "Reading the buckets from V2…"
@@ -4476,9 +4484,9 @@ function drawAll(){
       ${upd && P.ready ? `<button class="btn" data-pdo="cost" title="A file with UPC, Unit Cost and Distributor" ${saving ? "disabled" : ""}>Upload Unit Cost</button>
       <button class="btn" data-pdo="stock" title="The SKU assessment tab of the SKU Assessment Desk, Export CSV with ASIN and Stock Quantity, no filter" ${saving ? "disabled" : ""}>Upload Stock</button>
       <button class="btn" data-pdo="kfile" title="keepa.com, Product Viewer, Export with ASIN, Buy Box: 90 days avg. and Bought in past month" ${saving ? "disabled" : ""}>Upload Keepa file</button>` : ""}
-      ${upd && P.ready ? `<button class="btn" data-pdo="copy" title="The ASINs shown below, one per line, to paste in a sheet or in keepa.com's Product Viewer" ${copyN ? "" : "disabled"}>${q ? "Copy " + some(copyN, "ASIN") : "Copy all ASINs"}</button>
-      <button class="btn" data-pdo="export" title="What is shown below: ASIN, Unit Cost x Bundle Size, 90Days Average. Pick From and To, at most ${fmt(EXPORT_MAX)} a file; your name goes in Reviewed by: and their Notes, Status and figures are emptied until their Import, their Notes until \u2713 Check (you are asked first)" ${P.rows.length && !saving ? "" : "disabled"}>Export</button>
-      <button class="btn" data-pdo="figures" title="The file with Net Profit, ROI, Breakeven and Buy Cost" ${saving ? "disabled" : ""}>Import</button>
+      ${upd && P.ready ? `<button class="btn" data-pdo="copy" title="The ASINs shown below, one per line, to paste in a sheet or in keepa.com's Product Viewer: pick From and To" ${copyN ? "" : "disabled"}>Copy ASINs</button>
+      <button class="btn" data-pdo="export" title="What is shown below: ASIN, Unit Cost x Bundle Size, 90Days Average. Pick From and To, at most ${fmt(EXPORT_MAX)} a file; their Notes, Status and figures are emptied until their Import, their Notes until \u2713 Check (you are asked first)" ${P.rows.length && !saving ? "" : "disabled"}>Export</button>
+      <button class="btn" data-pdo="figures" title="The file with Net Profit, ROI, Breakeven and Buy Cost; your name goes in Reviewed by: for the ASINs saved" ${saving ? "disabled" : ""}>Import</button>
       <button class="btn" data-pdo="checkall" title="\u2713 Check for every ASIN shown at once: its Notes become what its Status gives (Good to Order, Low Profit, Negative ROI; Not Available when Keepa has none; \u2713 until its Import when it has no Status yet or waits for the Import of an Export). You are asked first." ${copyN && !saving ? "" : "disabled"}>${q ? "\u2713 Check " + some(copyN, "ASIN") : "\u2713 Check all"}</button>` : ""}</div></div>`;
 
   drawExport(saving);
@@ -4677,7 +4685,7 @@ const CHECK = {
     return { n:diff.length + set.length + same.length, head:["ASIN","Brand","#Profit Per Unit","#ROI %","#Break Even","What happens"],
       groups:[["skip","Other cost, not saved", skip], ["set","New figures", set], ["diff","Other price", diff], ["same","Same figures", same], ["none","Not in the list", none]],
       says:[m.says, skip.length ? "Other cost: the profit in the file was not worked out with Unit Cost x Bundle Size of the list, so it would be wrong. Export those again and run them." : "",
-        "Recommended Sellable Qty, Total Price, 30D Profit and Status are worked out again for the rest, a note picked by hand before the Export comes back, Good to Order, Low Profit, Negative ROI and Not Available are emptied (\u2713 Check puts the note of the Status), and Date Last Reviewed becomes " + reviewDay() + " (the day in New York) for every ASIN saved.",
+        "Recommended Sellable Qty, Total Price, 30D Profit and Status are worked out again for the rest, a note picked by hand before the Export comes back, Good to Order, Low Profit, Negative ROI and Not Available are emptied (\u2713 Check puts the note of the Status), and Date Last Reviewed becomes " + reviewDay() + " (the day in New York) and Reviewed by: " + (myName() || "your name") + " for every ASIN saved.",
         left ? some(left, "ASIN") + " of the same Export stay empty after this Import (not in this file, or another cost): export and import them again." : "", diff.length ? "Other price: the 90Days Average changed after the Export; saved." : ""],
       line:(x, show)=>show === "bad" || show === "none" ? badLine(x.r ? { row:x.r.row, why:x.why } : x, (x.r || x).asin || "—", "", "", "", "")
         : `<tr><td class="ui-code">${esc(x.cur.asin)}</td><td>${esc(x.cur.brand)}</td>${["ppu","roi","break_even"].map(k=>{
@@ -4781,7 +4789,7 @@ async function save(){
   }
   if(!news){
     const said = (m.kind === "cost" ? "Unit Cost" : m.kind === "kfile" ? "90Days Average and 30d Sales" : "Profit, ROI and Break Even") + " saved: " + some(m.sum.changed || 0, "ASIN") + " changed" + (m.kind !== "figures" && m.sum.same ? ", " + fmt(m.sum.same) + " the same" : "") + (m.left ? ", " + fmt(m.left) + " not saved because of another cost" : "")
-      + (m.kind === "figures" && (m.sum.changed || m.sum.same) ? ". Date Last Reviewed is " + reviewDay() + " for " + some((m.sum.changed || 0) + (m.sum.same || 0), "ASIN") : "");
+      + (m.kind === "figures" && (m.sum.changed || m.sum.same) ? ". Date Last Reviewed is " + reviewDay() + " and Reviewed by: " + (m.sum.name || myName() || "your name") + " for " + some((m.sum.changed || 0) + (m.sum.same || 0), "ASIN") : "");
     toast(said);
     await readRows(); newBrands();
     const low = m.kind === "figures" && !P.err ? sorted().get("fall").filter(x=>x.w && x.w.low).length : 0;   /* told as the list has it now */
@@ -4839,11 +4847,11 @@ async function exportPick(slot){
   x.v++;
   if(P[slot] === x) draw();
 }
-/* the list is caught up first; then Reviewed by: is saved (the database names whoever is signed in); only then the file.
+/* the list is caught up first; then the Export is saved (its ASINs emptied until their Import); only then the file.
    part: the ASINs of From / To; which of them go is worked out after the notes and the list are caught up (a note picked by
    hand just before, or a teammate's, takes one to Fall Off) */
 async function saveExport(slot, part, asked, file, range){   /* asked: the ASINs the question said; fewer can go, never more */
-  let name = "", lost = false, asins = [], said = range;
+  let lost = false, asins = [], said = range;
   const why = await waiting(async ()=>{
     flushNote(); await noteQ;   /* a note picked just before goes first: the Export does not make it fail */
     const off = await catchUp(); if(off) return off;
@@ -4857,19 +4865,18 @@ async function saveExport(slot, part, asked, file, range){   /* asked: the ASINs
       let line = null; try{ line = (await sb.from("prime_imports").select("id").eq("id", id).maybeSingle()).data; } catch(e){ /* not known */ }
       if(line){ lost = true; return ""; }
       P.mine.delete(id);   /* if it lands after all, this page reads the list again like a teammate's */
-      return "Reviewed by: could not be saved (" + ((r.error && (r.error.message || r.error)) || "no answer") + ")";
+      return "it could not be saved (" + ((r.error && (r.error.message || r.error)) || "no answer") + ")";
     }
-    name = r.data.name || "";
     const at = r.data.at || new Date().toISOString(), em = myEmail();   /* what the database did, so the list shows it now */
-    asins.forEach(a=>{ const row = P.have.get(a); if(row) exportedRow(row, name, em, at); });
+    asins.forEach(a=>{ const row = P.have.get(a); if(row) exportedRow(row, em, at); });
     replan();
     return "";
   });
   if(why){ toast("Not exported: " + why); return false; }
-  if(lost){ await readRows(); const r = P.have.get(asins.find(a=>P.have.has(a))); name = (r && r.reviewed_by) || myName(); }
+  if(lost) await readRows();
   const list = asins.map(a=>P.have.get(a)).filter(Boolean).map(r=>({ r }));
   csv(file, EXPORT_HEAD, exportRows(list));
-  toast(some(list.length, "ASIN") + " exported" + said + ". Reviewed by: " + name + "; their Notes, Status and figures are empty until their Import (their Notes until \u2713 Check)");
+  toast(some(list.length, "ASIN") + " exported" + said + "; their Notes, Status and figures are empty until their Import (their Notes until \u2713 Check)");
   draw();
   return true;
 }
@@ -4894,10 +4901,10 @@ $("pa-tabs").addEventListener("click", e=>{
   const b = e.target.closest("button[data-pv]"); if(!b) return;
   const was = P.view + "|" + P.sort;
   P.view = b.dataset.pv; P.reason = ""; P.page = 0; if(["where","keepa","stock"].includes(P.sort) || !colsOf(P.view).some(c=>c[0] === P.sort)) P.sort = "";
-  if(was !== P.view + "|" + P.sort){ P.exp = null; P.chk = null; }   /* the Export parts close when the list shown changes, not on the tab it is on */
+  if(was !== P.view + "|" + P.sort){ P.exp = null; P.chk = null; P.copy = null; }   /* the Export parts close when the list shown changes, not on the tab it is on */
   draw(); $("pa-table").scrollTop = 0; window.scrollTo(0, 0);
 });
-$("pa-q").addEventListener("input", e=>{ P.q = e.target.value; P.page = 0; P.exp = null; P.chk = null; draw(); });
+$("pa-q").addEventListener("input", e=>{ P.q = e.target.value; P.page = 0; P.exp = null; P.chk = null; P.copy = null; draw(); });
 /* From / To of an Export box: kept as typed; Enter exports */
 $("pa-main").addEventListener("input", e=>{
   const t = e.target, slot = t.dataset && (t.dataset.pfrom || t.dataset.pto); if(!slot || !P[slot]) return;
@@ -4933,10 +4940,32 @@ document.addEventListener("keydown", e=>{
   if(t && (t.isContentEditable || /^(INPUT|TEXTAREA)$/.test(t.tagName))) return;
   e.preventDefault(); undoRedo(how);
 });
-/* Copy all ASINs (owner, 12/22): one per line, for a sheet or keepa.com's Product Viewer. Nothing is saved. A browser without
-   the clipboard API (or one that says no) gets the old way, a hidden box and copy. */
-async function copyAsins(asins){
-  if(!asins.length) return;
+/* Copy (owner, 12/22: "pwedeng mag lagay kung ilan asins ang icocopy"): the ASINs as shown when Copy was pressed, in a box with
+   From / To as Export has (no limit), one per line, for a sheet or keepa.com's Product Viewer. Nothing is saved. After a copy the
+   next ones of the same size are ready. A browser without the clipboard API (or one that says no) gets the old way, a hidden box
+   and copy. true when copied. */
+function startCopy(){
+  const rows = shown(sorted().get("upd"));
+  if(!rows.length) return toast("Nothing to copy");
+  P.copy = { id:++expSeq, v:0, asins:rows.map(x=>x.r.asin), done:[], fromT:"1", toT:fmt(rows.length) };
+  draw(); drawExport();
+  const i = $("pa-expbox").querySelector('[data-pfrom="copy"]'); if(i){ i.focus({ preventScroll:true }); i.select(); }
+}
+async function copyPick(){
+  const x = P.copy; if(!x || x.busy) return;   /* one at a time: a second press while the clipboard answers copies nothing more */
+  const n = x.asins.length, g = exportRange(n, x.fromT, x.toT, Infinity);
+  if(g.error) return toast(g.error);
+  x.busy = true; let ok = false;
+  try{ ok = await copyAsins(x.asins.slice(g.from - 1, g.to), g.from === 1 && g.to === n ? "" : " (" + fmt(g.from) + " – " + fmt(g.to) + " of " + fmt(n) + ")"); }
+  finally{ x.busy = false; }
+  if(!ok || P.copy !== x) return;
+  x.done.push([g.from, g.to]);
+  if(g.to < n){ x.fromT = fmt(g.to + 1); x.toT = fmt(Math.min(n, g.to + (g.to - g.from + 1))); }   /* the next ones, ready */
+  x.v++; drawExport();
+  const go = $("pa-expbox").querySelector('[data-pxgo="copy"]'); if(go && (!document.activeElement || document.activeElement === document.body || !document.activeElement.isConnected)) go.focus({ preventScroll:true });
+}
+async function copyAsins(asins, said = ""){
+  if(!asins.length) return false;
   const text = asins.join("\n");
   let ok = false;
   try{ await navigator.clipboard.writeText(text); ok = true; }
@@ -4946,11 +4975,12 @@ async function copyAsins(asins){
     document.body.appendChild(t); t.focus({ preventScroll:true }); t.select();
     try{ ok = document.execCommand("copy") === true; }catch(e2){ ok = false; }
     t.remove();
-    /* the focus back on Copy: looked up again, the buttons may have been drawn again while the clipboard answered */
-    const c = $("pa-head").querySelector('button[data-pdo="copy"]');
+    /* the focus back on Copy: looked up again, the box may have been drawn again while the clipboard answered */
+    const c = $("pa-expbox").querySelector('[data-pxgo="copy"]') || $("pa-head").querySelector('button[data-pdo="copy"]');
     if(c && !c.disabled && (!document.activeElement || document.activeElement === document.body)) c.focus({ preventScroll:true });
   }
-  toast(ok ? some(asins.length, "ASIN") + " copied, one per line" : "The ASINs could not be copied: the browser did not allow it");
+  toast(ok ? some(asins.length, "ASIN") + " copied" + said + ", one per line" : "The ASINs could not be copied: the browser did not allow it");
+  return ok;
 }
 /* \u2713 Check all (owner, 12/22): \u2713 Check for every ASIN shown on Updating that needs it, asked first with the count (the focus
    on Cancel). Yes checks what the question said: if the list changed while it asked, it asks again. Saved CHECK_PART a call by
@@ -5015,7 +5045,10 @@ $("pa-file").addEventListener("change", e=>{ const f = e.target.files[0]; if(f) 
 $("pa-main").addEventListener("click", e=>{
   const b = e.target.closest("button"); if(!b || b.disabled) return;
   const d = b.dataset;
-  if(d.pxgo) return askExport(d.pxgo);
+  if(d.pxgo){
+    if(d.pxgo !== "copy") return askExport(d.pxgo);
+    return e.detail > 1 ? undefined : copyPick();   /* the second click of a double click lands on the next ones' Copy: not copied */
+  }
   if(d.pxno) return unask(d.pxno);
   if(d.pxyes){
     const slot = d.pxyes, x = P[slot]; if(!x || !x.ask) return;
@@ -5032,15 +5065,21 @@ $("pa-main").addEventListener("click", e=>{
     const go = $("pa-expbox").querySelector(`[data-pxgo="${slot}"]`); if(go) go.focus({ preventScroll:true });
     return exportPick(slot);
   }
-  if(d.ps){ P.exp = null; P.chk = null; if(P.sort !== d.ps){ P.sort = d.ps; P.dir = 1; } else if(P.dir > 0) P.dir = -1; else P.sort = ""; P.page = 0; return draw(); }
-  if(d.pr !== undefined){ P.exp = null; P.chk = null; P.reason = d.pr; P.page = 0; return draw(); }
+  if(d.ps){ P.exp = null; P.chk = null; P.copy = null; if(P.sort !== d.ps){ P.sort = d.ps; P.dir = 1; } else if(P.dir > 0) P.dir = -1; else P.sort = ""; P.page = 0; return draw(); }
+  if(d.pr !== undefined){ P.exp = null; P.chk = null; P.copy = null; P.reason = d.pr; P.page = 0; return draw(); }
   if(d.pp){ P.page += Number(d.pp); draw(); $("pa-table").scrollTop = 0; return; }
   if(d.pi){ P.imp.show = d.pi; return draw(); }
   if(d.pdo === "refresh") return readAll();
   if(d.pdo === "v2") return readV2();
   if(KIND[d.pdo]){ P.want = d.pdo; return $("pa-file").click(); }
   if(d.pdo === "export") return startExport(shown(sorted().get("upd")).map(x=>x.r), "exp");
-  if(d.pdo === "copy") return copyAsins(shown(sorted().get("upd")).map(x=>x.r.asin));
+  if(d.pdo === "copy") return startCopy();
+  if(d.pdo === "copyclose"){
+    P.copy = null; draw();
+    const c = $("pa-head").querySelector('button[data-pdo="copy"]');
+    if(c && !c.disabled && (!document.activeElement || document.activeElement === document.body)) c.focus({ preventScroll:true });
+    return;
+  }
   if(d.pdo === "checkall") return askCheck();
   if(d.pcno) return closeCheck();
   if(d.pcyes) return runCheck();
