@@ -817,6 +817,11 @@ body:not(.pa-on) #pa-tabs, body:not(.pa-on) #pa-main{display:none}
 #pa-main .ui-chip:disabled:not(.on):hover{border-color:var(--rule);color:var(--ink2)}
 #pa-main .ui-tw.tall{max-height:70vh}
 #pa-main .ui-chips:empty{display:none}
+/* Updating: Copy ASINs and \2713 Check all in the row just above the ASINs (owner, 12/23) */
+#pa-tacts{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-left:auto}
+#pa-tacts:empty{display:none}
+/* their boxes, under that row: a band of the card (after #pa-main .pa-exp, which it overrides) */
+#pa-tbox .pa-exp{margin:0;border:0;border-bottom:1px solid var(--rule);border-radius:0;background:#FAFBFA}
 .pa-prog{padding:2px 16px 14px}
 .pa-prog .ui-bar{margin:0 0 8px}
 /* 23 sheet columns: tight cells, long text on hover, the ASIN stays in sight */
@@ -857,7 +862,8 @@ table.pa-tbl td.pa-ntd{padding-top:5px;padding-bottom:5px}
   <div id="pa-import"></div>
   <div class="ui-card" id="pa-card" hidden>
     <div class="ui-tools"><input type="search" class="ui-search" id="pa-q" placeholder="Find an ASIN, UPC, brand, distributor" aria-label="Find in this list">
-      <div class="ui-chips" id="pa-chips"></div><span class="ui-spacer"></span><span class="ui-meta" id="pa-meta"></span></div>
+      <div class="ui-chips" id="pa-chips"></div><span class="ui-spacer"></span><span class="ui-meta" id="pa-meta"></span><span id="pa-tacts"></span></div>
+    <div id="pa-tbox" class="ui-noprint"></div>
     <div class="ui-tw tall" id="pa-table"></div>
     <div class="ui-foot"><span id="pa-foot"></span><span id="pa-pager"></span></div>
   </div>
@@ -4166,8 +4172,12 @@ const myName = () => me ? reviewerName((me.user_metadata || {}).full_name, me.em
 const myEmail = () => me ? String(me.email || "").toLowerCase() : "";   /* exported_by, as the database writes it */
 /* the Exports an Import file's ASINs came from (exportRun of each): its ASINs not saved by it are told as still empty */
 const exportRuns = plan => new Set([...plan.skip, ...plan.set, ...plan.diff, ...plan.same].map(x=>exportRun(x.cur)).filter(t=>t != null));
+/* Export's boxes under the head, where Export is; Copy's and \u2713 Check all's just under their buttons, above the ASINs (owner,
+   12/23), so that opening one never moves the button that opened it (review 12/23: a double click on \u2713 Check all could land on
+   Yes, check) */
+const boxQ = sel => $("pa-expbox").querySelector(sel) || $("pa-tbox").querySelector(sel);
 function drawExport(saving){
-  const el = $("pa-expbox"), upd = P.view === "upd";
+  const upd = P.view === "upd";
   /* x.ask: Export was pressed, the question is shown (From / To stay as they are until Yes or Cancel) */
   const ask = (a, slot) => `<span class="pa-ask" id="pa-ask-${slot}">Export ${fmt(a.from)} – ${fmt(a.to)} (${some(a.n, "ASIN")})?${a.out ? " " + some(a.out, "ASIN")
       + " in Fall Off now " + (a.out === 1 ? "is" : "are") + " left out." : ""} Their Notes, Status and figures are emptied for everyone until their Import (their Notes until \u2713 Check).</span>`;
@@ -4186,12 +4196,18 @@ function drawExport(saving){
       c.wait ? " " + some(c.wait, "ASIN") + (c.wait === 1 ? " has" : " have") + " no Status yet or wait" + (c.wait === 1 ? "s" : "") + " for the Import of an Export: \u2713 until then." : ""}${
       c.gone ? " " + some(c.gone, "ASIN") + " not on Keepa: Not Available." : ""} The Notes change for everyone, and Ctrl+Z does not undo it.</span>
       <button class="btn go sm" data-pcyes="chk" aria-describedby="pa-ask-chk">Yes, check</button><button class="btn sm" data-pcno="chk" aria-describedby="pa-ask-chk">Cancel</button></div>`;
-  const key = upd ? [P.exp, P.skipExp, P.copy].map(x=>x ? x.id + "." + x.v : "").join("|") + "|" + (P.chk ? P.chk.id : "") : "";
+  const el = $("pa-expbox"), key = upd ? [P.exp, P.skipExp].map(x=>x ? x.id + "." + x.v : "").join("|") : "";
   if(el.dataset.key !== key){
     el.dataset.key = key;
     el.innerHTML = !upd ? "" : box(P.exp, "exp", "expclose", P.exp && some(P.exp.asins.length, "ASIN") + " as shown when Export was pressed")
-      + box(P.skipExp, "skipExp", "redoclose", P.skipExp && "Other cost of " + esc(P.skipExp.file) + ": " + some(P.skipExp.asins.length, "ASIN"))
-      + box(P.copy, "copy", "copyclose", P.copy && some(P.copy.asins.length, "ASIN") + " as shown when Copy was pressed") + chk(P.chk);
+      + box(P.skipExp, "skipExp", "redoclose", P.skipExp && "Other cost of " + esc(P.skipExp.file) + ": " + some(P.skipExp.asins.length, "ASIN"));
+  }
+  const tb = $("pa-tbox"), tkey = upd ? (P.copy ? P.copy.id + "." + P.copy.v : "") + "|" + (P.chk ? P.chk.id : "") : "";
+  if(tb.dataset.key !== tkey){
+    tb.dataset.key = tkey;
+    /* the question first: closing the Copy box (or copying) never moves Yes, check (review 12/23); both can be open, so that the
+       Copy box keeps what was copied and what is next while \u2713 Check all is asked */
+    tb.innerHTML = !upd ? "" : chk(P.chk) + box(P.copy, "copy", "copyclose", P.copy && some(P.copy.asins.length, "ASIN") + " as shown when Copy was pressed");
   }
   expCheck(saving);
 }
@@ -4199,9 +4215,9 @@ function drawExport(saving){
    are not right (it saves nothing) */
 function expCheck(saving = !!(P.imp && P.imp.saving) || P.wait > 0){
   ["exp", "skipExp", "copy"].forEach(slot=>{
-    const x = P[slot], go = $("pa-expbox").querySelector(`[data-pxgo="${slot}"]`), msg = $("pa-expbox").querySelector(`[data-pmsg="${slot}"]`);
-    const yes = $("pa-expbox").querySelector(`[data-pxyes="${slot}"]`); if(yes) yes.disabled = saving;
-    const cy = $("pa-expbox").querySelector("[data-pcyes]"); if(cy) cy.disabled = saving;
+    const x = P[slot], go = boxQ(`[data-pxgo="${slot}"]`), msg = boxQ(`[data-pmsg="${slot}"]`);
+    const yes = boxQ(`[data-pxyes="${slot}"]`); if(yes) yes.disabled = saving;
+    const cy = boxQ("[data-pcyes]"); if(cy) cy.disabled = saving;
     if(!x || !go || !msg) return;
     const g = exportRange(x.asins.length, x.fromT, x.toT, slot === "copy" ? Infinity : EXPORT_MAX);
     go.disabled = (slot !== "copy" && saving) || !!g.error;
@@ -4473,21 +4489,23 @@ function drawAll(){
     !P.ready ? "" : k !== "all" && k !== "upd" && !P.v2 ? "—" : fmt(tabs.get(k).length)}</span></button>`).join("");
 
   const saving = !!(P.imp && P.imp.saving) || P.wait > 0, busy = P.reading || P.v2busy || saving;
-  /* Copy (owner, 12/22): what is shown below, as Export takes it, From / To in its box; with a search, the count on \u2713 Check */
+  /* Copy (owner, 12/22): what is shown below, as Export takes it, From / To in its box; with a search, the count on \u2713 Check.
+     Updating (owner, 12/23): Upload Stock, Upload Unit Cost, Upload Keepa file, Export, Import up here; Copy ASINs and
+     \u2713 Check all just above the ASINs, in the row of the search */
   const q = P.q.trim(), copyN = !upd ? 0 : q ? shown(list).length : list.length;
+  $("pa-tacts").innerHTML = upd && P.ready ? `<button class="btn" data-pdo="copy" title="The ASINs shown below, one per line, to paste in a sheet or in keepa.com's Product Viewer: pick From and To" ${copyN ? "" : "disabled"}>Copy ASINs</button>
+      <button class="btn" data-pdo="checkall" title="\u2713 Check for every ASIN shown at once: its Notes become what its Status gives (Good to Order, Low Profit, Negative ROI; Not Available when Keepa has none; \u2713 until its Import when it has no Status yet or waits for the Import of an Export). You are asked first." ${copyN && !saving ? "" : "disabled"}>${q ? "\u2713 Check " + some(copyN, "ASIN") : "\u2713 Check all"}</button>` : "";
   $("pa-head").innerHTML = `<div class="ui-ph"><div><h2>${TAB_NAME[P.view]}</h2></div>
     <div class="ui-acts"><span class="ui-meta">${P.reading ? "Reading the list…" : P.wait ? "Checking the list…" : P.v2busy ? "Reading the buckets from V2…"
         : P.v2at && !upd ? "Buckets read " + esc(when(P.v2at)) : ""}</span>
       ${upd ? "" : `<button class="btn" data-pdo="refresh" ${busy ? "disabled" : ""}>Refresh</button>`}
       ${P.rows.length && !wait && !upd ? `<button class="btn" data-pdo="csv">Download .csv</button>` : ""}
       ${P.view === "all" && P.ready ? `<button class="btn${P.imp ? "" : " go"}" data-pdo="asins" ${saving ? "disabled" : ""}>Import new ASINs</button>` : ""}
-      ${upd && P.ready ? `<button class="btn" data-pdo="cost" title="A file with UPC, Unit Cost and Distributor" ${saving ? "disabled" : ""}>Upload Unit Cost</button>
-      <button class="btn" data-pdo="stock" title="The SKU assessment tab of the SKU Assessment Desk, Export CSV with ASIN and Stock Quantity, no filter" ${saving ? "disabled" : ""}>Upload Stock</button>
-      <button class="btn" data-pdo="kfile" title="keepa.com, Product Viewer, Export with ASIN, Buy Box: 90 days avg. and Bought in past month" ${saving ? "disabled" : ""}>Upload Keepa file</button>` : ""}
-      ${upd && P.ready ? `<button class="btn" data-pdo="copy" title="The ASINs shown below, one per line, to paste in a sheet or in keepa.com's Product Viewer: pick From and To" ${copyN ? "" : "disabled"}>Copy ASINs</button>
+      ${upd && P.ready ? `<button class="btn" data-pdo="stock" title="The SKU assessment tab of the SKU Assessment Desk, Export CSV with ASIN and Stock Quantity, no filter" ${saving ? "disabled" : ""}>Upload Stock</button>
+      <button class="btn" data-pdo="cost" title="A file with UPC, Unit Cost and Distributor" ${saving ? "disabled" : ""}>Upload Unit Cost</button>
+      <button class="btn" data-pdo="kfile" title="keepa.com, Product Viewer, Export with ASIN, Buy Box: 90 days avg. and Bought in past month" ${saving ? "disabled" : ""}>Upload Keepa file</button>
       <button class="btn" data-pdo="export" title="What is shown below: ASIN, Unit Cost x Bundle Size, 90Days Average. Pick From and To, at most ${fmt(EXPORT_MAX)} a file; their Notes, Status and figures are emptied until their Import, their Notes until \u2713 Check (you are asked first)" ${P.rows.length && !saving ? "" : "disabled"}>Export</button>
-      <button class="btn" data-pdo="figures" title="The file with Net Profit, ROI, Breakeven and Buy Cost; your name goes in Reviewed by: for the ASINs saved" ${saving ? "disabled" : ""}>Import</button>
-      <button class="btn" data-pdo="checkall" title="\u2713 Check for every ASIN shown at once: its Notes become what its Status gives (Good to Order, Low Profit, Negative ROI; Not Available when Keepa has none; \u2713 until its Import when it has no Status yet or waits for the Import of an Export). You are asked first." ${copyN && !saving ? "" : "disabled"}>${q ? "\u2713 Check " + some(copyN, "ASIN") : "\u2713 Check all"}</button>` : ""}</div></div>`;
+      <button class="btn" data-pdo="figures" title="The file with Net Profit, ROI, Breakeven and Buy Cost; your name goes in Reviewed by: for the ASINs saved" ${saving ? "disabled" : ""}>Import</button>` : ""}</div></div>`;
 
   drawExport(saving);
   $("pa-note").innerHTML = (P.err ? `<div class="warnbar"><span>The list could not be read: ${esc(P.err)}</span><button class="btn" data-pdo="refresh">Try again</button></div>`
@@ -4642,6 +4660,10 @@ async function takeFile(file, name = P.want){
   if(turn !== fileTurn || held()) return;
   if(p.error) return toast(p.error);
   if(name === "figures") P.skipExp = null;   /* the Other cost parts were the last Import's */
+  /* the \u2713 Check all question goes with the ASINs, hidden while a file is checked: closed, so that it does not come back
+     afterwards with counts from before the file. The Copy box stays (hidden meanwhile), like Export's: what was copied and what
+     is next, for Copy, keepa.com, Upload Keepa file, Copy the next ones (review 12/23) */
+  if(kind.view === "upd") P.chk = null;
   P.imp = { kind:name, name:file.name + (p.tab ? " (" + p.tab + ")" : ""), rows:p.rows, bad:p.bad, missing:p.missing || [], says:p.says || "", tot:p.tot || null,
     plan:kind.plan(p.rows, P.have), show:"", id:"", queue:null, done:0, saving:false, err:"" };
   draw(); window.scrollTo(0, 0);
@@ -4809,7 +4831,7 @@ function startExport(rows, slot){
   P[slot] = { id:++expSeq, v:0, asins:rows.map(r=>r.asin), done:[], fromT:"1", toT:fmt(Math.min(rows.length, EXPORT_MAX)),
     file: slot === "skipExp" && P.imp ? P.imp.name : "" };
   draw(); drawExport();   /* drawn now also while the mouse is down (draw() waits then); the later draw keeps this box */
-  const i = $("pa-expbox").querySelector(`[data-pfrom="${slot}"]`); if(i){ i.focus({ preventScroll:true }); i.select(); }
+  const i = boxQ(`[data-pfrom="${slot}"]`); if(i){ i.focus({ preventScroll:true }); i.select(); }
 }
 /* Export: in Fall Off since the box was opened (More Stocks, ROI below -15%, a note picked by hand; or gone from the list): left
    out, as Export leaves them out. Export these N (Other cost) takes them all but those with a note picked by hand: they need
@@ -4828,12 +4850,12 @@ function askExport(slot){
   const part = x.asins.slice(g.from - 1, g.to), n = exportable(slot, part).length;
   if(!n) return toast("Nothing to export: " + some(part.length, "ASIN") + " of " + fmt(g.from) + " – " + fmt(g.to) + " are in Fall Off now");
   x.ask = { from:g.from, to:g.to, n, out:part.length - n, asins:exportable(slot, part) }; x.v++; drawExport();
-  const c = $("pa-expbox").querySelector(`[data-pxno="${slot}"]`); if(c) c.focus({ preventScroll:true });
+  const c = boxQ(`[data-pxno="${slot}"]`); if(c) c.focus({ preventScroll:true });
 }
 function unask(slot){
   const x = P[slot]; if(!x || !x.ask) return;
   x.ask = null; x.v++; drawExport();
-  const i = $("pa-expbox").querySelector(`[data-pfrom="${slot}"]`); if(i){ i.focus({ preventScroll:true }); i.select(); }
+  const i = boxQ(`[data-pfrom="${slot}"]`); if(i){ i.focus({ preventScroll:true }); i.select(); }
 }
 async function exportPick(slot){
   const x = P[slot]; if(!x) return;
@@ -4918,7 +4940,7 @@ $("pa-main").addEventListener("keydown", e=>{
   if(bx && P[bx.dataset.pbox] && P[bx.dataset.pbox].ask){ e.preventDefault(); return unask(bx.dataset.pbox); }
   const t = e.target, slot = e.key === "Enter" && !e.repeat && !e.isComposing && t.dataset && (t.dataset.pfrom || t.dataset.pto); if(!slot) return;   /* a held Enter is one file */
   e.preventDefault();
-  const go = $("pa-expbox").querySelector(`[data-pxgo="${slot}"]`); if(go && !go.disabled) go.click();
+  const go = boxQ(`[data-pxgo="${slot}"]`); if(go && !go.disabled) go.click();
 });
 $("pa-main").addEventListener("change", e=>{ const s = e.target.closest && e.target.closest("select.pa-note"); if(s) picked(s); });
 /* left a Notes list: its pick is saved and the table drawn again once the focus has landed, so that the next list or button
@@ -4948,9 +4970,11 @@ function startCopy(){
   const rows = shown(sorted().get("upd"));
   if(!rows.length) return toast("Nothing to copy");
   P.copy = { id:++expSeq, v:0, asins:rows.map(x=>x.r.asin), done:[], fromT:"1", toT:fmt(rows.length) };
-  draw(); drawExport();
-  const i = $("pa-expbox").querySelector('[data-pfrom="copy"]'); if(i){ i.focus({ preventScroll:true }); i.select(); }
+  draw(); drawExport(); inView("copy");
+  const i = boxQ('[data-pfrom="copy"]'); if(i){ i.focus({ preventScroll:true }); i.select(); }
 }
+/* a box opened under the row of the search: on screen even when that row is at the bottom of the window */
+function inView(slot){ const b = $("pa-tbox").querySelector(`[data-pbox="${slot}"]`); if(b && b.scrollIntoView) b.scrollIntoView({ block:"nearest" }); }
 async function copyPick(){
   const x = P.copy; if(!x || x.busy) return;   /* one at a time: a second press while the clipboard answers copies nothing more */
   const n = x.asins.length, g = exportRange(n, x.fromT, x.toT, Infinity);
@@ -4962,7 +4986,7 @@ async function copyPick(){
   x.done.push([g.from, g.to]);
   if(g.to < n){ x.fromT = fmt(g.to + 1); x.toT = fmt(Math.min(n, g.to + (g.to - g.from + 1))); }   /* the next ones, ready */
   x.v++; drawExport();
-  const go = $("pa-expbox").querySelector('[data-pxgo="copy"]'); if(go && (!document.activeElement || document.activeElement === document.body || !document.activeElement.isConnected)) go.focus({ preventScroll:true });
+  const go = boxQ('[data-pxgo="copy"]'); if(go && (!document.activeElement || document.activeElement === document.body || !document.activeElement.isConnected)) go.focus({ preventScroll:true });
 }
 async function copyAsins(asins, said = ""){
   if(!asins.length) return false;
@@ -4976,7 +5000,7 @@ async function copyAsins(asins, said = ""){
     try{ ok = document.execCommand("copy") === true; }catch(e2){ ok = false; }
     t.remove();
     /* the focus back on Copy: looked up again, the box may have been drawn again while the clipboard answered */
-    const c = $("pa-expbox").querySelector('[data-pxgo="copy"]') || $("pa-head").querySelector('button[data-pdo="copy"]');
+    const c = boxQ('[data-pxgo="copy"]') || $("pa-tacts").querySelector('button[data-pdo="copy"]');
     if(c && !c.disabled && (!document.activeElement || document.activeElement === document.body)) c.focus({ preventScroll:true });
   }
   toast(ok ? some(asins.length, "ASIN") + " copied" + said + ", one per line" : "The ASINs could not be copied: the browser did not allow it");
@@ -4993,13 +5017,13 @@ function askCheck(){
   const rows = checkList();
   if(!rows.length){ const n = shown(sorted().get("upd")).length; return toast(n ? "Nothing to check: the Notes of " + (n === 1 ? "this ASIN are" : "these " + some(n, "ASIN") + " are") + " already as \u2713 Check puts them" : "Nothing to check"); }
   P.chk = { id:++expSeq, asins:rows.map(r=>r.asin), wait:rows.filter(r=>checkNote(r) === NOTE_CHECK).length, gone:rows.filter(r=>checkNote(r) === "Not Available").length };
-  drawExport();
-  const c = $("pa-expbox").querySelector("[data-pcno]"); if(c) c.focus({ preventScroll:true });
+  drawExport(); inView("chk");
+  const c = boxQ("[data-pcno]"); if(c) c.focus({ preventScroll:true });
 }
 function closeCheck(){
   if(!P.chk) return;
   P.chk = null; drawExport();
-  const b = $("pa-head").querySelector('button[data-pdo="checkall"]'); if(b && !b.disabled) b.focus({ preventScroll:true });
+  const b = $("pa-tacts").querySelector('button[data-pdo="checkall"]'); if(b && !b.disabled) b.focus({ preventScroll:true });
 }
 async function runCheck(){
   const x = P.chk; if(!x) return;
@@ -5042,7 +5066,17 @@ async function saveCheck(asked){
   draw();
 }
 $("pa-file").addEventListener("change", e=>{ const f = e.target.files[0]; if(f) takeFile(f); e.target.value = ""; });
+/* a mouse click that closed a box or a panel: the second click of that double click (on the same spot, within a second) lands
+   on what moved up under the mouse (a sort of the table, which also closes an Export box; a link) and does nothing (review 12/23).
+   Keyboard closes (detail 0) and clicks elsewhere are not touched. */
+let shut = null;
+const shutBy = e => { if(e.detail >= 1) shut = { t:e.timeStamp, x:e.clientX, y:e.clientY }; };
+const shutHit = e => e.detail > 1 && !!shut && e.timeStamp - shut.t < 1000 && Math.abs(e.clientX - shut.x) <= 8 && Math.abs(e.clientY - shut.y) <= 8;
+/* its press too: the focus, a selection or a Notes list are not taken by what came up under the mouse */
+$("pa-main").addEventListener("mousedown", e=>{ if(shutHit(e)) e.preventDefault(); });
 $("pa-main").addEventListener("click", e=>{
+  if(shutHit(e)){ e.preventDefault(); return; }
+  if(e.detail === 1) shut = null;   /* a new click starts a new run: the window of a close ends (a close below sets it again) */
   const b = e.target.closest("button"); if(!b || b.disabled) return;
   const d = b.dataset;
   if(d.pxgo){
@@ -5058,11 +5092,11 @@ $("pa-main").addEventListener("click", e=>{
     if(!x.ask){
       x.v++; drawExport(); askExport(slot);
       if(P[slot] && P[slot].ask) toast("The list changed while it asked: check the numbers again");
-      else { const i = $("pa-expbox").querySelector(`[data-pfrom="${slot}"]`); if(i) i.focus({ preventScroll:true }); }
+      else { const i = boxQ(`[data-pfrom="${slot}"]`); if(i) i.focus({ preventScroll:true }); }
       return;
     }
     x.ask = null; x.v++; drawExport();   /* back to From / To; the focus on its Export, which gets it back after the file */
-    const go = $("pa-expbox").querySelector(`[data-pxgo="${slot}"]`); if(go) go.focus({ preventScroll:true });
+    const go = boxQ(`[data-pxgo="${slot}"]`); if(go) go.focus({ preventScroll:true });
     return exportPick(slot);
   }
   if(d.ps){ P.exp = null; P.chk = null; P.copy = null; if(P.sort !== d.ps){ P.sort = d.ps; P.dir = 1; } else if(P.dir > 0) P.dir = -1; else P.sort = ""; P.page = 0; return draw(); }
@@ -5075,23 +5109,25 @@ $("pa-main").addEventListener("click", e=>{
   if(d.pdo === "export") return startExport(shown(sorted().get("upd")).map(x=>x.r), "exp");
   if(d.pdo === "copy") return startCopy();
   if(d.pdo === "copyclose"){
+    shutBy(e);
     P.copy = null; draw();
-    const c = $("pa-head").querySelector('button[data-pdo="copy"]');
+    const c = $("pa-tacts").querySelector('button[data-pdo="copy"]');
     if(c && !c.disabled && (!document.activeElement || document.activeElement === document.body)) c.focus({ preventScroll:true });
     return;
   }
   if(d.pdo === "checkall") return askCheck();
-  if(d.pcno) return closeCheck();
-  if(d.pcyes) return runCheck();
+  if(d.pcno){ shutBy(e); return closeCheck(); }
+  if(d.pcyes){ if(e.detail > 1) return; shutBy(e); return runCheck(); }   /* the second click of a double click does not say Yes */
   if(d.pdo === "redo") return startExport(P.imp.plan.skip.map(x=>x.cur), "skipExp");
   if(d.pdo === "expclose" || d.pdo === "redoclose"){
+    shutBy(e);
     P[d.pdo === "expclose" ? "exp" : "skipExp"] = null; draw();
-    const e = $("pa-head").querySelector('button[data-pdo="export"]');   /* the closed bar had the focus */
-    if(e && !e.disabled && (!document.activeElement || document.activeElement === document.body)) e.focus({ preventScroll:true });
+    const eb = $("pa-head").querySelector('button[data-pdo="export"]');   /* the closed bar had the focus */
+    if(eb && !eb.disabled && (!document.activeElement || document.activeElement === document.body)) eb.focus({ preventScroll:true });
     return;
   }
-  if(d.pdo === "cancel"){ const begun = P.imp.queue; P.imp = null; draw(); if(begun) readAll(); return; }
-  if(d.pdo === "save") return save();
+  if(d.pdo === "cancel"){ shutBy(e); const begun = P.imp.queue; P.imp = null; draw(); if(begun) readAll(); return; }
+  if(d.pdo === "save"){ shutBy(e); return save(); }
   if(d.pdo === "csv"){
     const bkt = P.view === "bkt", fall = P.view === "fall", st = r => { const s = P.stock.get(r.asin); return s ? s.stock : ""; };
     /* Buckets: which one, and why for Not Yet Checked; the chip picked is in the name */
