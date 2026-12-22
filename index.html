@@ -3992,6 +3992,12 @@ const checkNote = r => r.exported_at ? NOTE_CHECK : GONE.includes(r.keepa_note |
    the Export holds counts (it comes back at that Import); \u2713 Check or another note changes it. The note, or "" */
 const noteNow = r => r.exported_at && r.held_note && AUTO_NOTES.has(r.notes || "") ? r.held_note : r.notes || "";
 const noteFall = r => { const n = noteNow(r); return n && n !== NOTE_CHECK && !AUTO_NOTES.has(n) ? n : ""; };
+/* \u2713 Check all (owner, 12/22: "pag pindindot ko yun lalabas agad kung Negative ROI, Low Profit o Good to Order siya"): the ASINs
+   shown whose Notes are not yet what \u2713 Check gives them, as the Notes list shows them (r.notes: an Export that holds \u2713 shows
+   \u201c\u2014\u201d, and \u2713 Check writes \u2713 there too; a held note picked by hand is in Fall Off, not on Updating). prime_check_all()
+   saves them, CHECK_PART a call. */
+const needsCheck = r => (r.notes || "") !== checkNote(r);
+const CHECK_PART = 500;
 /* Ctrl+Z undoes, Ctrl+Y and Ctrl+Shift+Z do it again (Cmd on a Mac): "undo", "redo" or "" */
 function undoKey(e){
   if(!(e.ctrlKey || e.metaKey) || e.altKey) return "";
@@ -4006,7 +4012,7 @@ const some = (n, w) => fmt(n) + " " + w + (n === 1 ? "" : "s");
 const when = t => new Date(t).toLocaleString("en-US", { month:"short", day:"numeric", hour:"numeric", minute:"2-digit" });
 const PAGE = 100, V2_FRESH = 10 * 60 * 1000;
 const P = { on:false, view:"all", rows:[], have:new Map(), stock:new Map(), pend:new Map(), undo:[], redo:[], myNotes:new Set(), held:false, noteAt:new Map(), noteTop:null, late:new Map(), broke:new Map(), ready:false, reading:false, err:"", last:null, lastUpd:null, lastStock:null, mark:"", read:null, wait:0, want:"asins",
-  v2:null, v2at:0, v2busy:false, v2err:"", q:"", sort:"", dir:1, reason:"", page:0, imp:null, ch:null, mine:new Set(), exp:null, skipExp:null,
+  v2:null, v2at:0, v2busy:false, v2err:"", q:"", sort:"", dir:1, reason:"", page:0, imp:null, ch:null, mine:new Set(), exp:null, skipExp:null, chk:null,
   from:"", asked:"" };   /* from: every keepa_at (Upload Keepa file) up to here is on this page. read: the newest readRows(). wait: a file or an Export is waiting for the list */
 let expSeq = 0, rowsTurn = 0, v2Turn = 0, liveTimer = null, freshTimer = null, ptrDown = false, drawLater = false, ptrTimer = null;
 
@@ -4169,11 +4175,16 @@ function drawExport(saving){
       <span class="ui-spacer"></span><button class="btn sm" data-pdo="${close}">Close</button>
       <div class="pa-exp-sub ui-meta">At most ${fmt(EXPORT_MAX)} a file. Reviewed by: becomes ${esc(myName() || "your name")} for the ASINs exported, and their Notes, Status, Recommended Sellable Qty, Profit Per Unit, ROI %, Break Even, Total Price and 30D Profit are emptied until their Import (their Notes until \u2713 Check; a note picked by hand comes back at the Import).${
         x.done.length ? " Exported: " + x.done.map(([a, b])=>fmt(a) + " – " + fmt(b)).join(", ") + "." : ""}</div></div>`;
-  const key = upd ? [P.exp, P.skipExp].map(x=>x ? x.id + "." + x.v : "").join("|") : "";
+  /* \u2713 Check all asks first (owner, 12/22), the focus on Cancel */
+  const chk = c => !c ? "" : `<div class="pa-exp" data-pbox="chk"><span class="pa-ask" id="pa-ask-chk">\u2713 Check all: put the Notes of ${some(c.asins.length, "ASIN")} as their Status says (Good to Order, Low Profit, Negative ROI)?${
+      c.wait ? " " + some(c.wait, "ASIN") + (c.wait === 1 ? " has" : " have") + " no Status yet or wait" + (c.wait === 1 ? "s" : "") + " for the Import of an Export: \u2713 until then." : ""}${
+      c.gone ? " " + some(c.gone, "ASIN") + " not on Keepa: Not Available." : ""} The Notes change for everyone, and Ctrl+Z does not undo it.</span>
+      <button class="btn go sm" data-pcyes="chk" aria-describedby="pa-ask-chk">Yes, check</button><button class="btn sm" data-pcno="chk" aria-describedby="pa-ask-chk">Cancel</button></div>`;
+  const key = upd ? [P.exp, P.skipExp].map(x=>x ? x.id + "." + x.v : "").join("|") + "|" + (P.chk ? P.chk.id : "") : "";
   if(el.dataset.key !== key){
     el.dataset.key = key;
     el.innerHTML = !upd ? "" : box(P.exp, "exp", "expclose", P.exp && some(P.exp.asins.length, "ASIN") + " as shown when Export was pressed")
-      + box(P.skipExp, "skipExp", "redoclose", P.skipExp && "Other cost of " + esc(P.skipExp.file) + ": " + some(P.skipExp.asins.length, "ASIN"));
+      + box(P.skipExp, "skipExp", "redoclose", P.skipExp && "Other cost of " + esc(P.skipExp.file) + ": " + some(P.skipExp.asins.length, "ASIN")) + chk(P.chk);
   }
   expCheck(saving);
 }
@@ -4182,6 +4193,7 @@ function expCheck(saving = !!(P.imp && P.imp.saving) || P.wait > 0){
   ["exp", "skipExp"].forEach(slot=>{
     const x = P[slot], go = $("pa-expbox").querySelector(`[data-pxgo="${slot}"]`), msg = $("pa-expbox").querySelector(`[data-pmsg="${slot}"]`);
     const yes = $("pa-expbox").querySelector(`[data-pxyes="${slot}"]`); if(yes) yes.disabled = saving;
+    const cy = $("pa-expbox").querySelector("[data-pcyes]"); if(cy) cy.disabled = saving;
     if(!x || !go || !msg) return;
     const g = exportRange(x.asins.length, x.fromT, x.toT);
     go.disabled = saving || !!g.error;
@@ -4419,12 +4431,12 @@ function stockCell(r){
 const ABOUT = { all:"The Prime list, with the same columns as the Asins tab. One row per ASIN: the lowest Unit Cost stays, and one uploaded in Updating is not undone by an older sheet. An ASIN with More Stocks, an ROI below -15% or a note picked by hand is in Fall Off instead. Import new ASINs works out Recommended Sellable Qty, Total Price and 30D Profit with the formula (ROI %, 30d Sales, KEHE case packs) for the ASINs it adds or replaces.",
   bkt:"Every ASIN of the brands that are Ungated in a bucket of Ungate Engine V2 (0-6, 7-12, 13-24 or 25+ months), and the ones Not Yet Checked: brands with no bucket yet in V2, still to be checked. The Bucket column says which; pick one above to see only those.",
   fall:"A problem Listing Status in V2, Restricted, no Ungated client in any bucket, More Stocks (more Stock Quantity in the SKU Assessment Desk than Recommended Sellable Qty x Bundle Size), an ROI % below -15% or a note picked by hand in Notes (the note is the Reason). More Stocks go back to All when an Upload Stock has less, ROI below -15% when an Import brings a better ROI, a note when \u2713 Check, \u201c\u2014\u201d, Good to Order, Low Profit, Negative ROI or Not Available is picked here (Ctrl+Z works too; while it waits for the Import of an Export, the note the Export holds counts, and only \u2713 Check or another note changes it); until then Export leaves them out.",
-  upd:"The same list as All. Upload the new Unit Costs, update 90Days Average and 30d Sales with Upload Keepa file (keepa.com's Product Viewer export), export (pick From and To, at most 2,000 a file; your name goes in Reviewed by: and their Notes, Status and figures are emptied), then import the file with the new profits (they come back, a note picked by hand too; the other Notes stay empty until \u2713 Check; Date Last Reviewed becomes that day in New York). Upload Stock brings the Stock Quantity from the SKU Assessment Desk. Pick a note in Notes (\u2713 Check puts the one its Status gives: Good to Order, Low Profit or Negative ROI; with no Status yet it stays \u2713 until its Import. \u2713, \u201c\u2014\u201d, Good to Order, Low Profit, Negative ROI and Not Available keep the ASIN here; any other note takes it to Fall Off): Ctrl+Z undoes your last change, Ctrl+Y does it again." };
+  upd:"The same list as All. Upload the new Unit Costs, update 90Days Average and 30d Sales with Upload Keepa file (keepa.com's Product Viewer export), export (pick From and To, at most 2,000 a file; your name goes in Reviewed by: and their Notes, Status and figures are emptied), then import the file with the new profits (they come back, a note picked by hand too; the other Notes stay empty until \u2713 Check; Date Last Reviewed becomes that day in New York). Upload Stock brings the Stock Quantity from the SKU Assessment Desk. Pick a note in Notes (\u2713 Check puts the one its Status gives: Good to Order, Low Profit or Negative ROI; with no Status yet it stays \u2713 until its Import. \u2713, \u201c\u2014\u201d, Good to Order, Low Profit, Negative ROI and Not Available keep the ASIN here; any other note takes it to Fall Off): Ctrl+Z undoes your last change, Ctrl+Y does it again. \u2713 Check all does \u2713 Check for every ASIN shown at once (you are asked first; Ctrl+Z does not undo it)." };
 /* the control that has the focus is drawn again: its new copy gets the focus back, so a keyboard user keeps the place */
 function focusKey(){
   const a = document.activeElement;
   if(!a || a === document.body || !($("pa-main").contains(a) || $("pa-tabs").contains(a))) return null;
-  const k = ["data-pn","data-ps","data-pdo","data-pp","data-pv","data-pr","data-pi","data-pxgo","data-pxyes","data-pxno","data-pfrom","data-pto"].find(k=>a.hasAttribute(k)) || (a.tagName === "A" && a.hasAttribute("href") ? "href" : "");
+  const k = ["data-pn","data-ps","data-pdo","data-pp","data-pv","data-pr","data-pi","data-pxgo","data-pxyes","data-pxno","data-pcyes","data-pcno","data-pfrom","data-pto"].find(k=>a.hasAttribute(k)) || (a.tagName === "A" && a.hasAttribute("href") ? "href" : "");
   /* in a row of the table: the ASINs from that row on, for when the row is gone (a note picked by hand took it to Fall Off) */
   const tr = a.closest("#pa-table tbody tr"), all = tr ? [...tr.parentNode.children] : [];
   const after = tr ? all.slice(all.indexOf(tr)).map(rowAsin) : null;
@@ -4469,7 +4481,8 @@ function drawAll(){
       <button class="btn" data-pdo="kfile" title="keepa.com, Product Viewer, Export with ASIN, Buy Box: 90 days avg. and Bought in past month" ${saving ? "disabled" : ""}>Upload Keepa file</button>` : ""}
       ${upd && P.ready ? `<button class="btn" data-pdo="copy" title="The ASINs shown below, one per line, to paste in a sheet or in keepa.com's Product Viewer" ${copyN ? "" : "disabled"}>${q ? "Copy " + some(copyN, "ASIN") : "Copy all ASINs"}</button>
       <button class="btn" data-pdo="export" title="What is shown below: ASIN, Unit Cost x Bundle Size, 90Days Average. Pick From and To, at most ${fmt(EXPORT_MAX)} a file; your name goes in Reviewed by: and their Notes, Status and figures are emptied until their Import, their Notes until \u2713 Check (you are asked first)" ${P.rows.length && !saving ? "" : "disabled"}>Export</button>
-      <button class="btn" data-pdo="figures" title="The file with Net Profit, ROI, Breakeven and Buy Cost" ${saving ? "disabled" : ""}>Import</button>` : ""}</div></div>`;
+      <button class="btn" data-pdo="figures" title="The file with Net Profit, ROI, Breakeven and Buy Cost" ${saving ? "disabled" : ""}>Import</button>
+      <button class="btn" data-pdo="checkall" title="\u2713 Check for every ASIN shown at once: its Notes become what its Status gives (Good to Order, Low Profit, Negative ROI; Not Available when Keepa has none; \u2713 until its Import when it has no Status yet or waits for the Import of an Export). You are asked first." ${copyN && !saving ? "" : "disabled"}>${q ? "\u2713 Check " + some(copyN, "ASIN") : "\u2713 Check all"}</button>` : ""}</div></div>`;
 
   drawExport(saving);
   $("pa-note").innerHTML = (P.err ? `<div class="warnbar"><span>The list could not be read: ${esc(P.err)}</span><button class="btn" data-pdo="refresh">Try again</button></div>`
@@ -4884,10 +4897,10 @@ $("pa-tabs").addEventListener("click", e=>{
   const b = e.target.closest("button[data-pv]"); if(!b) return;
   const was = P.view + "|" + P.sort;
   P.view = b.dataset.pv; P.reason = ""; P.page = 0; if(["where","keepa","stock"].includes(P.sort) || !colsOf(P.view).some(c=>c[0] === P.sort)) P.sort = "";
-  if(was !== P.view + "|" + P.sort) P.exp = null;   /* the Export parts close when the list shown changes, not on the tab it is on */
+  if(was !== P.view + "|" + P.sort){ P.exp = null; P.chk = null; }   /* the Export parts close when the list shown changes, not on the tab it is on */
   draw(); $("pa-table").scrollTop = 0; window.scrollTo(0, 0);
 });
-$("pa-q").addEventListener("input", e=>{ P.q = e.target.value; P.page = 0; P.exp = null; draw(); });
+$("pa-q").addEventListener("input", e=>{ P.q = e.target.value; P.page = 0; P.exp = null; P.chk = null; draw(); });
 /* From / To of an Export box: kept as typed; Enter exports */
 $("pa-main").addEventListener("input", e=>{
   const t = e.target, slot = t.dataset && (t.dataset.pfrom || t.dataset.pto); if(!slot || !P[slot]) return;
@@ -4897,6 +4910,7 @@ $("pa-main").addEventListener("keydown", e=>{
   /* a held Enter in a box: its repeats press nothing (not Cancel, not Yes), the question stays */
   if(e.key === "Enter" && e.repeat && e.target.closest && e.target.closest(".pa-exp[data-pbox]")){ e.preventDefault(); return; }
   const bx = e.key === "Escape" && e.target.closest && e.target.closest(".pa-exp[data-pbox]");
+  if(bx && bx.dataset.pbox === "chk"){ e.preventDefault(); return closeCheck(); }
   if(bx && P[bx.dataset.pbox] && P[bx.dataset.pbox].ask){ e.preventDefault(); return unask(bx.dataset.pbox); }
   const t = e.target, slot = e.key === "Enter" && !e.repeat && !e.isComposing && t.dataset && (t.dataset.pfrom || t.dataset.pto); if(!slot) return;   /* a held Enter is one file */
   e.preventDefault();
@@ -4941,6 +4955,65 @@ async function copyAsins(asins){
   }
   toast(ok ? some(asins.length, "ASIN") + " copied, one per line" : "The ASINs could not be copied: the browser did not allow it");
 }
+/* \u2713 Check all (owner, 12/22): \u2713 Check for every ASIN shown on Updating that needs it, asked first with the count (the focus
+   on Cancel). Yes checks what the question said: if the list changed while it asked, it asks again. Saved CHECK_PART a call by
+   prime_check_all() (one line in prime_imports for the whole of it: open pages read the list again once); a part that fails stops
+   it, and pressing it again does the rest. The ASINs and the notes they showed are taken once, after the list is caught up: a
+   search typed meanwhile does not narrow it, and a teammate's note heard while a part is on its way is told back as changed
+   meanwhile, not overwritten. Ctrl+Z does not undo it: the Ctrl+Z / Ctrl+Y of the notes before it are let go (review 12/22). */
+const checkList = () => shown(sorted().get("upd")).map(x=>x.r).filter(needsCheck);
+function askCheck(){
+  const rows = checkList();
+  if(!rows.length){ const n = shown(sorted().get("upd")).length; return toast(n ? "Nothing to check: the Notes of " + (n === 1 ? "this ASIN are" : "these " + some(n, "ASIN") + " are") + " already as \u2713 Check puts them" : "Nothing to check"); }
+  P.chk = { id:++expSeq, asins:rows.map(r=>r.asin), wait:rows.filter(r=>checkNote(r) === NOTE_CHECK).length, gone:rows.filter(r=>checkNote(r) === "Not Available").length };
+  drawExport();
+  const c = $("pa-expbox").querySelector("[data-pcno]"); if(c) c.focus({ preventScroll:true });
+}
+function closeCheck(){
+  if(!P.chk) return;
+  P.chk = null; drawExport();
+  const b = $("pa-head").querySelector('button[data-pdo="checkall"]'); if(b && !b.disabled) b.focus({ preventScroll:true });
+}
+async function runCheck(){
+  const x = P.chk; if(!x) return;
+  const now = checkList().map(r=>r.asin);
+  if(now.join(" ") !== x.asins.join(" ")){
+    if(!now.length){ closeCheck(); return toast("Nothing to check any more: the list changed while it asked"); }
+    askCheck(); return toast("The list changed while it asked: check the number again");
+  }
+  closeCheck();
+  await saveCheck(x.asins);
+}
+async function saveCheck(asked){
+  const want = new Set(asked), by = {}; let done = 0, same = 0, moved = 0, gone = 0, total = 0, err = "";
+  const why = await waiting(async ()=>{
+    flushNote(); await noteQ;   /* a note picked just before goes first */
+    const off = await catchUp(); if(off) return off;
+    /* fewer than it asked can go, never more; on Updating as it is now, whatever the search says meanwhile */
+    const send = sorted().get("upd").map(x=>x.r).filter(r=>want.has(r.asin) && needsCheck(r)).map(r=>({ asin:r.asin, was:r.notes || "" }));
+    total = send.length;
+    if(!total) return "nothing to check any more";
+    const id = crypto.randomUUID(); P.mine.add(id);
+    for(let i = 0; i < send.length; i += CHECK_PART){
+      const part = send.slice(i, i + CHECK_PART);
+      let res; try{ res = await sb.rpc("prime_check_all", { p_rows:part, p_import:id }); } catch(e){ res = { error:e }; }
+      const d = res && res.data;
+      if(res.error || !d || !Array.isArray(d.changed)){ err = (res.error && (res.error.message || res.error)) || "no answer"; break; }
+      d.changed.forEach(c=>{ const r = P.have.get(c.asin); if(r){ r.notes = c.notes; stampNote(c.asin); } by[c.notes] = (by[c.notes] || 0) + 1; done++; });
+      (d.moved || []).forEach(m=>{ const r = P.have.get(m.asin); if(r){ r.notes = m.notes ?? ""; stampNote(m.asin); } moved++; });
+      same += d.same || 0; gone += (d.missing || []).length;
+    }
+    if(done){ P.undo = []; P.redo = []; }   /* Ctrl+Z does not undo a Check all, nor reach back past it */
+    replan();
+    return "";
+  });
+  if(why) return toast("\u2713 Check all: not done, " + why);
+  const kinds = ["Good to Order", "Low Profit", "Negative ROI", "Not Available", NOTE_CHECK].filter(k=>by[k]).map(k=>(k === NOTE_CHECK ? "\u2713 until the Import" : k) + " " + fmt(by[k]));
+  const more = [same ? fmt(same) + " already right" : "", moved ? fmt(moved) + " changed by somebody meanwhile, left as they are" : "", gone ? fmt(gone) + " not in the list any more" : ""].filter(Boolean);
+  toast((err ? "\u2713 Check all stopped after " + fmt(done + same + moved + gone) + " of " + fmt(total) + " (" + err + "). Press it again for the rest. " : "\u2713 Check all: ")
+    + "Notes put on " + some(done, "ASIN") + (kinds.length ? " (" + kinds.join(", ") + ")" : "") + (more.length ? "; " + more.join("; ") : ""));
+  draw();
+}
 $("pa-file").addEventListener("change", e=>{ const f = e.target.files[0]; if(f) takeFile(f); e.target.value = ""; });
 $("pa-main").addEventListener("click", e=>{
   const b = e.target.closest("button"); if(!b || b.disabled) return;
@@ -4962,8 +5035,8 @@ $("pa-main").addEventListener("click", e=>{
     const go = $("pa-expbox").querySelector(`[data-pxgo="${slot}"]`); if(go) go.focus({ preventScroll:true });
     return exportPick(slot);
   }
-  if(d.ps){ P.exp = null; if(P.sort !== d.ps){ P.sort = d.ps; P.dir = 1; } else if(P.dir > 0) P.dir = -1; else P.sort = ""; P.page = 0; return draw(); }
-  if(d.pr !== undefined){ P.exp = null; P.reason = d.pr; P.page = 0; return draw(); }
+  if(d.ps){ P.exp = null; P.chk = null; if(P.sort !== d.ps){ P.sort = d.ps; P.dir = 1; } else if(P.dir > 0) P.dir = -1; else P.sort = ""; P.page = 0; return draw(); }
+  if(d.pr !== undefined){ P.exp = null; P.chk = null; P.reason = d.pr; P.page = 0; return draw(); }
   if(d.pp){ P.page += Number(d.pp); draw(); $("pa-table").scrollTop = 0; return; }
   if(d.pi){ P.imp.show = d.pi; return draw(); }
   if(d.pdo === "refresh") return readAll();
@@ -4971,6 +5044,9 @@ $("pa-main").addEventListener("click", e=>{
   if(KIND[d.pdo]){ P.want = d.pdo; return $("pa-file").click(); }
   if(d.pdo === "export") return startExport(shown(sorted().get("upd")).map(x=>x.r), "exp");
   if(d.pdo === "copy") return copyAsins(shown(sorted().get("upd")).map(x=>x.r.asin));
+  if(d.pdo === "checkall") return askCheck();
+  if(d.pcno) return closeCheck();
+  if(d.pcyes) return runCheck();
   if(d.pdo === "redo") return startExport(P.imp.plan.skip.map(x=>x.cur), "skipExp");
   if(d.pdo === "expclose" || d.pdo === "redoclose"){
     P[d.pdo === "expclose" ? "exp" : "skipExp"] = null; draw();
