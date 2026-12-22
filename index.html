@@ -4428,10 +4428,7 @@ function stockCell(r){
   if(!s) return `<td class="num"><span class="ui-dim">—</span></td>`;
   return `<td class="num" title="${esc(fmt(s.skus) + " SKU" + (s.skus === 1 ? "" : "s") + " in the SKU Assessment Desk, uploaded " + when(s.at) + (lim == null ? "" : ". Recommended Sellable Qty x Bundle Size = " + fmt(lim)))}">${fmt(s.stock)}</td>`;
 }
-const ABOUT = { all:"The Prime list, with the same columns as the Asins tab. One row per ASIN: the lowest Unit Cost stays, and one uploaded in Updating is not undone by an older sheet. An ASIN with More Stocks, an ROI below -15% or a note picked by hand is in Fall Off instead. Import new ASINs works out Recommended Sellable Qty, Total Price and 30D Profit with the formula (ROI %, 30d Sales, KEHE case packs) for the ASINs it adds or replaces.",
-  bkt:"Every ASIN of the brands that are Ungated in a bucket of Ungate Engine V2 (0-6, 7-12, 13-24 or 25+ months), and the ones Not Yet Checked: brands with no bucket yet in V2, still to be checked. The Bucket column says which; pick one above to see only those.",
-  fall:"A problem Listing Status in V2, Restricted, no Ungated client in any bucket, More Stocks (more Stock Quantity in the SKU Assessment Desk than Recommended Sellable Qty x Bundle Size), an ROI % below -15% or a note picked by hand in Notes (the note is the Reason). More Stocks go back to All when an Upload Stock has less, ROI below -15% when an Import brings a better ROI, a note when \u2713 Check, \u201c\u2014\u201d, Good to Order, Low Profit, Negative ROI or Not Available is picked here (Ctrl+Z works too; while it waits for the Import of an Export, the note the Export holds counts, and only \u2713 Check or another note changes it); until then Export leaves them out.",
-  upd:"The same list as All. Upload the new Unit Costs, update 90Days Average and 30d Sales with Upload Keepa file (keepa.com's Product Viewer export), export (pick From and To, at most 2,000 a file; your name goes in Reviewed by: and their Notes, Status and figures are emptied), then import the file with the new profits (they come back, a note picked by hand too; the other Notes stay empty until \u2713 Check; Date Last Reviewed becomes that day in New York). Upload Stock brings the Stock Quantity from the SKU Assessment Desk. Pick a note in Notes (\u2713 Check puts the one its Status gives: Good to Order, Low Profit or Negative ROI; with no Status yet it stays \u2713 until its Import. \u2713, \u201c\u2014\u201d, Good to Order, Low Profit, Negative ROI and Not Available keep the ASIN here; any other note takes it to Fall Off): Ctrl+Z undoes your last change, Ctrl+Y does it again. \u2713 Check all does \u2713 Check for every ASIN shown at once (you are asked first; Ctrl+Z does not undo it)." };
+/* No description under the tab name (owner, 12/22: "sa lahat ng tab tanggalin mo tong mga to"); what each tab does is in CLAUDE.md. */
 /* the control that has the focus is drawn again: its new copy gets the focus back, so a keyboard user keeps the place */
 function focusKey(){
   const a = document.activeElement;
@@ -4470,7 +4467,7 @@ function drawAll(){
   const saving = !!(P.imp && P.imp.saving) || P.wait > 0, busy = P.reading || P.v2busy || saving;
   /* Copy all ASINs (owner, 12/22): what is shown below, as Export takes it; with a search, its count is on the button */
   const q = P.q.trim(), copyN = !upd ? 0 : q ? shown(list).length : list.length;
-  $("pa-head").innerHTML = `<div class="ui-ph"><div><h2>${TAB_NAME[P.view]}</h2><p>${ABOUT[P.view]}</p></div>
+  $("pa-head").innerHTML = `<div class="ui-ph"><div><h2>${TAB_NAME[P.view]}</h2></div>
     <div class="ui-acts"><span class="ui-meta">${P.reading ? "Reading the list…" : P.wait ? "Checking the list…" : P.v2busy ? "Reading the buckets from V2…"
         : P.v2at && !upd ? "Buckets read " + esc(when(P.v2at)) : ""}</span>
       ${upd ? "" : `<button class="btn" data-pdo="refresh" ${busy ? "disabled" : ""}>Refresh</button>`}
